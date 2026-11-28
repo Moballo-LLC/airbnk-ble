@@ -35,9 +35,21 @@ async def test_manual_flow_creates_entry_without_raw_bootstrap_secrets(
 
     fixture = build_bootstrap_fixture()
 
-    with patch(
-        "homeassistant.config_entries.async_process_deps_reqs",
-        new=AsyncMock(return_value=None),
+    with (
+        patch("homeassistant.components.bluetooth.async_setup", return_value=True),
+        patch(
+            "homeassistant.components.usb.USBDiscovery.async_setup", return_value=None
+        ),
+        patch("homeassistant.components.bluetooth.async_register_callback"),
+        patch("homeassistant.components.bluetooth.async_track_unavailable"),
+        patch(
+            "homeassistant.components.bluetooth.async_last_service_info",
+            return_value=None,
+        ),
+        patch(
+            "homeassistant.components.bluetooth.async_discovered_service_info",
+            return_value=[],
+        ),
     ):
         result = await hass.config_entries.flow.async_init(
             DOMAIN,
@@ -50,6 +62,15 @@ async def test_manual_flow_creates_entry_without_raw_bootstrap_secrets(
             {"next_step_id": "manual"},
         )
         assert result["type"] == "form"
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                "lock_sn": fixture["lock_sn"],
+                "new_sninfo": fixture["new_sninfo"],
+                "app_key": "x" * 21,
+            },
+        )
+        assert result["errors"] == {"base": "invalid_airbnk_bootstrap"}
 
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -79,6 +100,19 @@ async def test_manual_flow_creates_entry_without_raw_bootstrap_secrets(
             },
         )
         assert result["type"] == "create_entry"
+        await hass.async_block_till_done()
+        entry = result["result"]
+        assert entry.state is config_entries.ConfigEntryState.LOADED
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        with (
+            patch(
+                "custom_components.airbnk_ble.AirbnkLockRuntime.async_start",
+                side_effect=RuntimeError("simulated partial startup"),
+            ),
+            patch("custom_components.airbnk_ble.AirbnkLockRuntime.async_stop") as stop,
+        ):
+            assert not await hass.config_entries.async_setup(entry.entry_id)
+            stop.assert_called_once_with()
         assert "app_key" not in result["data"]
         assert "new_sninfo" not in result["data"]
         assert "name" not in result["data"]
@@ -408,7 +442,7 @@ def test_manifest_bluetooth_matchers_cover_vendor_and_service_uuid() -> None:
         {
             "connectable": True,
             "service_uuid": "0000abab-0000-1000-8000-00805f9b34fb",
-        }
+        },
     ]
     assert {
         "connectable": True,

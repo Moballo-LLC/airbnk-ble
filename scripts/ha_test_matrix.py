@@ -2,51 +2,83 @@
 
 import json
 import re
+import sys
+import time
 from pathlib import Path
+from urllib.error import URLError
 from urllib.request import urlopen
 
+# These older Core releases predate the official version-matched plugin.
+LEGACY_HARNESSES = {
+    "2026.2.3": "0.13.316",
+    "2026.4.0": "0.13.321",
+    "2026.9.4": "0.13.367",
+    "2026.10.4": "0.13.375",
+}
 
-def latest_release_months(releases: dict) -> list[str]:
-    """Select the newest available stable patch in each of the last three months."""
-    months: dict[tuple[int, int], int] = {}
+
+def latest_release_months(releases: dict, harnesses: set[str]) -> list[str]:
+    """Select the latest testable patch in each of the last three stable months."""
+    months: dict[tuple[int, int], list[int]] = {}
     for version, files in releases.items():
         if not re.fullmatch(r"\d{4}\.(?:[1-9]|1[0-2])\.\d+", version):
             continue
         if not any(not file["yanked"] for file in files):
             continue
         year, month, patch = map(int, version.split("."))
-        key = year, month
-        months[key] = max(months.get(key, 0), patch)
+        months.setdefault((year, month), []).append(patch)
     if len(months) < 3:
         raise ValueError("Expected at least three stable Core release months")
-    return [
-        f"{year}.{month}.{months[year, month]}"
-        for year, month in sorted(months, reverse=True)[:3]
-    ]
+    selected = []
+    for year, month in sorted(months, reverse=True)[:3]:
+        for patch in sorted(months[year, month], reverse=True):
+            core = f"{year}.{month}.{patch}"
+            if core in harnesses:
+                selected.append(core)
+                break
+            print(f"Core {core} awaits a matching test plugin", file=sys.stderr)
+        else:
+            raise ValueError(f"No testable stable release for {year}.{month}")
+    return selected
 
 
 def metadata(package: str) -> dict:
-    with urlopen(f"https://pypi.org/pypi/{package}/json", timeout=20) as response:
-        return json.load(response)
+    for attempt in range(3):
+        try:
+            with urlopen(
+                f"https://pypi.org/pypi/{package}/json", timeout=20
+            ) as response:
+                return json.load(response)
+        except (URLError, TimeoutError):
+            if attempt == 2:
+                raise
+            time.sleep(1 + attempt)
 
 
 def test_matrix() -> dict:
-    recent = latest_release_months(metadata("homeassistant")["releases"])
+    official = {
+        core
+        for core, files in metadata("pytest-homeassistant")["releases"].items()
+        if any(not file["yanked"] for file in files)
+    }
+    recent = latest_release_months(
+        metadata("homeassistant")["releases"], official.union(LEGACY_HARNESSES)
+    )
     minimum = json.loads((Path(__file__).parents[1] / "hacs.json").read_text())[
         "homeassistant"
     ]
     # Keep the final Python 3.13 Core exercised by our original CI job.
     targets = dict.fromkeys([*recent, minimum, "2026.2.3"])
-    official = metadata("pytest-homeassistant")["releases"]
     rows = []
     for core in targets:
         requires_python = metadata(f"homeassistant/{core}")["info"]["requires_python"]
         match = re.search(r">=\s*(3\.\d+)", requires_python)
         if not match:
             raise ValueError(f"Unknown Python requirement for Core {core}")
-        plugin = "pytest-homeassistant-custom-component"
-        if any(not file["yanked"] for file in official.get(core, [])):
+        if core in official:
             plugin = f"pytest-homeassistant[bluetooth]=={core}"
+        else:
+            plugin = f"pytest-homeassistant-custom-component=={LEGACY_HARNESSES[core]}"
         rows.append({"core": core, "python": match[1], "plugin": plugin})
     return {"include": rows}
 

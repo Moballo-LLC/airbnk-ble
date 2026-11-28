@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -91,3 +91,16 @@ jobs:
         with:
           name: coverage-${{ matrix.core }}
           path: coverage.xml
+
+  test-status:
+    name: test
+    if: always()
+    needs: [environments, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Require every compatibility run
+        env:
+          DISCOVERY: ${{ needs.environments.result }}
+          TESTS: ${{ needs.test.result }}
+        run: test "$DISCOVERY" = success && test "$TESTS" = success

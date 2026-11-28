@@ -6,6 +6,7 @@ from typing import Any
 
 from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceEntry
 
@@ -19,6 +20,7 @@ from .const import (
 )
 
 _REDACT_CONFIG = {
+    CONF_NAME,
     CONF_APP_KEY,
     CONF_BINDING_KEY,
     CONF_MAC_ADDRESS,
@@ -36,7 +38,7 @@ async def async_get_config_entry_diagnostics(
 
     result = {
         "entry": async_redact_data(dict(entry.data), _REDACT_CONFIG),
-        "options": dict(entry.options),
+        "options": async_redact_data(dict(entry.options), _REDACT_CONFIG),
     }
     if (runtime := getattr(entry, "runtime_data", None)) is not None:
         result["runtime"] = {
@@ -68,7 +70,6 @@ async def async_get_device_diagnostics(
             "id": device.id,
             "model": device.model,
             "manufacturer": device.manufacturer,
-            "name": device.name,
         },
         "config_entry": await async_get_config_entry_diagnostics(hass, entry),
     }

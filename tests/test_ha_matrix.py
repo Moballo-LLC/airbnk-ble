@@ -9,4 +9,11 @@ def test_matrix_selects_available_stable_patches_across_year_boundary():
         ["2025.10.9", "2025.11.2", "2025.12.9", "2025.12.10", "2026.1.0"], available
     )
     releases.update({"2026.1.1": [{"yanked": True}], "2026.2.0b1": available})
-    assert latest_release_months(releases) == ["2026.1.0", "2025.12.10", "2025.11.2"]
+    # The latest December patch has no matching test plugin yet.
+    releases["2025.12.11"] = available
+    plugins = {"2026.1.0", "2025.12.10", "2025.11.2"}
+    assert latest_release_months(releases, plugins) == [
+        "2026.1.0",
+        "2025.12.10",
+        "2025.11.2",
+    ]

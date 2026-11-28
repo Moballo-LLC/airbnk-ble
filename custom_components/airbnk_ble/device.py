@@ -808,8 +808,8 @@ class AirbnkLockRuntime:
         if task is None or task.done():
             return
         task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
+        # Waiting for the probe must preserve cancellation of the caller.
+        await asyncio.gather(task, return_exceptions=True)
 
     @callback
     def _async_handle_probe_done(self, task: asyncio.Task[None]) -> None:

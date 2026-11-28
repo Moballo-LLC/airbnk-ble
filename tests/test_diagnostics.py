@@ -55,7 +55,7 @@ async def test_diagnostics_redact_sensitive_fields(
     assert diagnostics["entry"]["manufacturer_key"] == "**REDACTED**"
     assert diagnostics["runtime"]["has_error"]
     assert "fixture-address" not in str(diagnostics)
-    assert diagnostics["options"]["name"] == "Front Gate"
+    assert diagnostics["options"]["name"] == "**REDACTED**"
 
 
 async def test_device_diagnostics_include_device_metadata(
@@ -111,7 +111,9 @@ async def test_failed_legacy_setup_redacts_bootstrap_without_runtime(hass):
     entry = MockConfigEntry(
         domain="airbnk_ble",
         data={"app_key": "fixture-key", "new_sninfo": "fixture-bootstrap"},
+        options={"name": "fixture-serial", "binding_key": "fixture-key"},
     )
     report = await async_get_config_entry_diagnostics(hass, entry)
     assert report["entry"] == dict.fromkeys(entry.data, "**REDACTED**")
+    assert report["options"] == dict.fromkeys(entry.options, "**REDACTED**")
     assert "runtime" not in report

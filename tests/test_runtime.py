@@ -218,6 +218,27 @@ async def test_runtime_counter_and_cancelled_command_state(
     assert runtime.state.command_in_progress is None
     assert not runtime.is_unlocking
 
+    # Cancelling the caller during probe cleanup must also cancel the command.
+    started, cleaning = asyncio.Event(), asyncio.Event()
+
+    async def probe():
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cleaning.set()
+            await asyncio.Future()
+
+    runtime._probe_task = asyncio.create_task(probe())
+    await started.wait()
+    with patch.object(runtime, "_async_send_operation_once") as send:
+        command = asyncio.create_task(runtime.async_unlock())
+        await cleaning.wait()
+        command.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await command
+    send.assert_not_awaited()
+
 
 async def test_runtime_helper_logic_for_reverse_restore_and_transient_status(
     hass: HomeAssistant,

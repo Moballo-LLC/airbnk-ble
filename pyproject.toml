@@ -6,6 +6,8 @@ asyncio_mode = "auto"
 testpaths = ["tests"]
 filterwarnings = [
     "error",
+    # Older Core HTTP setup stores its application state under string keys.
+    "ignore:It is recommended to use web.AppKey instances:aiohttp.web.NotAppKeyWarning:homeassistant",
     # HA 2026.11 HTTP server and its pinned backoff dependency on Python 3.14.
     "ignore:Inheritance class HomeAssistantApplication from web.Application is discouraged:DeprecationWarning:homeassistant.components.http.server",
     "ignore:'asyncio.iscoroutinefunction' is deprecated:DeprecationWarning:backoff",

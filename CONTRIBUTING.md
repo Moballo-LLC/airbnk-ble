@@ -16,7 +16,7 @@ mypy custom_components/airbnk_ble
 pytest
 ```
 
-For the declared minimum, install `-r requirements_test_legacy.txt homeassistant==2026.4.0` in a fresh Python 3.14 environment. CI tests the most recent stable patch in each of the last three Core release months, the HACS minimum, and Core 2026.2.3 on Python 3.13. Run `python scripts/ha_test_matrix.py` to see the exact versions and test plugins.
+For the declared minimum, install `-r requirements_test_legacy.txt homeassistant==2026.4.0` in a fresh Python 3.14 environment. CI tests the most recent stable patch with a matching test plugin in each of the last three Core release months, the HACS minimum, and Core 2026.2.3 on Python 3.13. Run `python scripts/ha_test_matrix.py` to see the exact versions and test plugins.
 
 ## Standards Notes
 
