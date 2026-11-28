@@ -6,6 +6,9 @@
 python3.14 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements_test.txt
+python scripts/ha_transport_requirements.py > .venv/transport.txt
+pip install -r .venv/transport.txt
+python -m pip check
 # Optional for local split-library work:
 # pip install -e ../pyairbnk
 ruff check .
