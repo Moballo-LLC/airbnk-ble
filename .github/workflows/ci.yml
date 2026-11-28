@@ -1,6 +1,9 @@
 name: CI
 
 on:
+  workflow_dispatch:
+  schedule:
+    - cron: "37 6 * * 1"
   push:
     branches:
       - main
@@ -16,6 +19,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  environments:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.discover.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: discover
+        run: |
+          matrix=$(python3 scripts/ha_test_matrix.py)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
   quality:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -40,20 +55,11 @@ jobs:
         run: mypy custom_components/airbnk_ble
 
   test:
+    name: Test HA ${{ matrix.core }}
+    needs: environments
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - target: legacy-python
-            python: "3.13"
-            requirements: requirements_test_legacy.txt
-          - target: minimum
-            python: "3.14"
-            requirements: requirements_test_legacy.txt
-            constraint: homeassistant==2026.4.0
-          - target: stable
-            python: "3.14"
-            requirements: requirements_test.txt
+      matrix: ${{ fromJSON(needs.environments.outputs.matrix) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -66,7 +72,11 @@ jobs:
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install --no-cache-dir -r ${{ matrix.requirements }} ${{ matrix.constraint }}
+          pip install -r requirements_test_common.txt "homeassistant==$CORE" "$PLUGIN"
+          python -m pip check
+        env:
+          CORE: ${{ matrix.core }}
+          PLUGIN: ${{ matrix.plugin }}
       - name: Run tests with coverage
         run: >
           pytest
@@ -77,5 +87,5 @@ jobs:
       - name: Upload coverage artifact
         uses: actions/upload-artifact@v7
         with:
-          name: coverage-${{ matrix.target }}
+          name: coverage-${{ matrix.core }}
           path: coverage.xml
