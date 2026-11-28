@@ -1,11 +1,2 @@
-pyairbnk==1.2.0
-pytest
-pytest-asyncio
-pytest-cov
-pytest-homeassistant-custom-component
-aiousbwatcher
-dbus-fast
-pyserial
-serialx
-ruff
-mypy
+-r requirements_test_common.txt
+pytest-homeassistant[bluetooth]>=2026.11.0

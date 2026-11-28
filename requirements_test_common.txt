@@ -1,0 +1,10 @@
+pyairbnk==1.2.0
+pytest
+pytest-asyncio
+pytest-cov
+aiousbwatcher
+dbus-fast
+pyserial
+serialx
+ruff
+mypy

@@ -5,10 +5,7 @@ from __future__ import annotations
 import socket
 
 from aiohttp import ClientSession
-from homeassistant.helpers.aiohttp_client import (
-    async_create_clientsession,
-    async_get_clientsession,
-)
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from pyairbnk import (
     AIRBNK_VERSION,
     AirbnkCloudError,
@@ -25,7 +22,7 @@ class AirbnkCloudClient(_BaseAirbnkCloudClient):
 
     def __init__(self, hass) -> None:
         shared_session = async_get_clientsession(hass)
-        ipv4_session = async_create_clientsession(hass, family=socket.AF_INET)
+        ipv4_session = async_get_clientsession(hass, family=socket.AF_INET)
         super().__init__(
             shared_session,
             ipv4_session=ipv4_session,

@@ -6,12 +6,13 @@ from unittest.mock import MagicMock
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.airbnk_ble.diagnostics import (
     async_get_config_entry_diagnostics,
     async_get_device_diagnostics,
 )
+
+from .ha_helpers import MockConfigEntry
 
 
 async def test_diagnostics_redact_sensitive_fields(
@@ -38,7 +39,7 @@ async def test_diagnostics_redact_sensitive_fields(
     runtime.state.lock_state = 1
     runtime.state.battery_percent = 80.0
     runtime.state.voltage = 2.8
-    runtime.state.last_error = "ok"
+    runtime.state.last_error = "transport error at fixture-address"
     runtime.state.firmware_version = "1.0.0"
     runtime.state.board_model = 1
     runtime.state.opens_clockwise = False
@@ -52,6 +53,8 @@ async def test_diagnostics_redact_sensitive_fields(
     assert diagnostics["entry"]["mac_address"] == "**REDACTED**"
     assert diagnostics["entry"]["binding_key"] == "**REDACTED**"
     assert diagnostics["entry"]["manufacturer_key"] == "**REDACTED**"
+    assert diagnostics["runtime"]["has_error"]
+    assert "fixture-address" not in str(diagnostics)
     assert diagnostics["options"]["name"] == "Front Gate"
 
 
@@ -79,7 +82,7 @@ async def test_device_diagnostics_include_device_metadata(
     runtime.state.lock_state = 1
     runtime.state.battery_percent = 80.0
     runtime.state.voltage = 2.8
-    runtime.state.last_error = "ok"
+    runtime.state.last_error = "transport error at fixture-address"
     runtime.state.firmware_version = "1.0.0"
     runtime.state.board_model = 1
     runtime.state.opens_clockwise = False
@@ -102,3 +105,13 @@ async def test_device_diagnostics_include_device_metadata(
     assert diagnostics["device"]["id"] == device.id
     assert diagnostics["device"]["model"] == "B100"
     assert diagnostics["config_entry"]["entry"]["lock_sn"] == "**REDACTED**"
+
+
+async def test_failed_legacy_setup_redacts_bootstrap_without_runtime(hass):
+    entry = MockConfigEntry(
+        domain="airbnk_ble",
+        data={"app_key": "fixture-key", "new_sninfo": "fixture-bootstrap"},
+    )
+    report = await async_get_config_entry_diagnostics(hass, entry)
+    assert report["entry"] == dict.fromkeys(entry.data, "**REDACTED**")
+    assert "runtime" not in report

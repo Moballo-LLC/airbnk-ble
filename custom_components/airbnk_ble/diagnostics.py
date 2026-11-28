@@ -10,16 +10,20 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceEntry
 
 from .const import (
+    CONF_APP_KEY,
     CONF_BINDING_KEY,
     CONF_LOCK_SN,
     CONF_MAC_ADDRESS,
     CONF_MANUFACTURER_KEY,
+    CONF_NEW_SNINFO,
 )
 
 _REDACT_CONFIG = {
+    CONF_APP_KEY,
     CONF_BINDING_KEY,
     CONF_MAC_ADDRESS,
     CONF_MANUFACTURER_KEY,
+    CONF_NEW_SNINFO,
     CONF_LOCK_SN,
 }
 
@@ -30,11 +34,12 @@ async def async_get_config_entry_diagnostics(
 ) -> dict[str, Any]:
     """Return diagnostics for a config entry."""
 
-    runtime = entry.runtime_data
-    return {
+    result = {
         "entry": async_redact_data(dict(entry.data), _REDACT_CONFIG),
         "options": dict(entry.options),
-        "runtime": {
+    }
+    if (runtime := getattr(entry, "runtime_data", None)) is not None:
+        result["runtime"] = {
             "available": runtime.state.available,
             "reachable": runtime.state.reachable,
             "lock_model": runtime.bootstrap.lock_model,
@@ -42,13 +47,13 @@ async def async_get_config_entry_diagnostics(
             "lock_state": runtime.state.lock_state,
             "battery_percent": runtime.state.battery_percent,
             "voltage": runtime.state.voltage,
-            "last_error": runtime.state.last_error,
+            "has_error": runtime.state.last_error != "ok",
             "firmware_version": runtime.state.firmware_version,
             "board_model": runtime.state.board_model,
             "opens_clockwise": runtime.state.opens_clockwise,
             "connectivity_probe_interval": runtime.connectivity_probe_interval,
-        },
-    }
+        }
+    return result
 
 
 async def async_get_device_diagnostics(

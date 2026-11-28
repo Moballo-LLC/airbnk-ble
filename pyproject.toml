@@ -1,7 +1,15 @@
 [tool.pytest.ini_options]
-addopts = "-q"
+addopts = "-q -p no:respx"
+pythonpath = ["."]
+asyncio_default_fixture_loop_scope = "function"
 asyncio_mode = "auto"
 testpaths = ["tests"]
+filterwarnings = [
+    "error",
+    # HA 2026.11 HTTP server and its pinned backoff dependency on Python 3.14.
+    "ignore:Inheritance class HomeAssistantApplication from web.Application is discouraged:DeprecationWarning:homeassistant.components.http.server",
+    "ignore:'asyncio.iscoroutinefunction' is deprecated:DeprecationWarning:backoff",
+]
 
 [tool.ruff]
 line-length = 88

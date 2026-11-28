@@ -3,7 +3,7 @@
 ## Development Setup
 
 ```bash
-python -m venv .venv
+python3.14 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements_test.txt
 # Optional for local split-library work:
@@ -12,6 +12,8 @@ ruff check .
 mypy custom_components/airbnk_ble
 pytest
 ```
+
+For the declared minimum, install `-r requirements_test_legacy.txt homeassistant==2026.4.0` in a fresh Python 3.14 environment. The legacy suite also runs on Python 3.13.
 
 ## Standards Notes
 

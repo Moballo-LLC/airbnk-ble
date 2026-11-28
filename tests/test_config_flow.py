@@ -10,7 +10,6 @@ from homeassistant import config_entries
 from homeassistant.const import CONF_EMAIL
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import selector
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.airbnk_ble import async_setup_entry
 from custom_components.airbnk_ble.cloud_api import (
@@ -26,6 +25,7 @@ from custom_components.airbnk_ble.const import (
 )
 
 from .common import build_advertisement_payload, build_bootstrap_fixture
+from .ha_helpers import MockConfigEntry
 
 
 async def test_manual_flow_creates_entry_without_raw_bootstrap_secrets(
@@ -431,7 +431,7 @@ def test_pyairbnk_requirement_matches_manifest_pin() -> None:
     )
     test_requirement = next(
         line.strip()
-        for line in (root / "requirements_test.txt")
+        for line in (root / "requirements_test_common.txt")
         .read_text(encoding="utf-8")
         .splitlines()
         if line.startswith("pyairbnk==")

@@ -1,0 +1,2 @@
+-r requirements_test_common.txt
+pytest-homeassistant-custom-component
