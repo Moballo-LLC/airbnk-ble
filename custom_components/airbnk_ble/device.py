@@ -370,7 +370,7 @@ class AirbnkLockRuntime:
     async def _async_execute_operation(self, requested_operation: int) -> None:
         """Serialize an active command to the lock."""
 
-        await self._async_cancel_connectivity_probe()
+        await self._async_wait_for_connectivity_probe()
         if self._command_lock.locked():
             raise HomeAssistantError("An Airbnk lock command is already in progress")
         if self.state.lock_events is None:
@@ -801,15 +801,18 @@ class AirbnkLockRuntime:
                     "AirBnk connectivity probe failed for %s: %s", self.address, err
                 )
 
-    async def _async_cancel_connectivity_probe(self) -> None:
-        """Cancel a background reachability probe before running a command."""
+    async def _async_wait_for_connectivity_probe(self) -> None:
+        """Let a bounded probe finish disconnecting before running a command."""
 
         task = self._probe_task
         if task is None or task.done():
             return
-        task.cancel()
-        # Waiting for the probe must preserve cancellation of the caller.
-        await asyncio.gather(task, return_exceptions=True)
+        # Wait without cancelling a probe that may already be disconnecting.
+        done, _ = await asyncio.wait({task}, timeout=self.command_timeout)
+        if not done:
+            raise HomeAssistantError("Bluetooth connectivity probe is still running")
+        if task.cancelled():
+            raise HomeAssistantError("Bluetooth connectivity probe was stopped")
 
     @callback
     def _async_handle_probe_done(self, task: asyncio.Task[None]) -> None:

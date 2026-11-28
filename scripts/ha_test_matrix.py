@@ -18,7 +18,7 @@ LEGACY_HARNESSES = {
 
 
 def latest_release_months(releases: dict, harnesses: set[str]) -> list[str]:
-    """Select the latest testable patch in each of the last three stable months."""
+    """Select the newest patch from each of the three latest testable months."""
     months: dict[tuple[int, int], list[int]] = {}
     for version, files in releases.items():
         if not re.fullmatch(r"\d{4}\.(?:[1-9]|1[0-2])\.\d+", version):
@@ -30,16 +30,16 @@ def latest_release_months(releases: dict, harnesses: set[str]) -> list[str]:
     if len(months) < 3:
         raise ValueError("Expected at least three stable Core release months")
     selected = []
-    for year, month in sorted(months, reverse=True)[:3]:
+    for year, month in sorted(months, reverse=True):
         for patch in sorted(months[year, month], reverse=True):
             core = f"{year}.{month}.{patch}"
             if core in harnesses:
                 selected.append(core)
                 break
             print(f"Core {core} awaits a matching test plugin", file=sys.stderr)
-        else:
-            raise ValueError(f"No testable stable release for {year}.{month}")
-    return selected
+        if len(selected) == 3:
+            return selected
+    raise ValueError("Expected three stable Core months with matching plugins")
 
 
 def metadata(package: str) -> dict:

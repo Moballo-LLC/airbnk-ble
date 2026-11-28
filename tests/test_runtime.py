@@ -219,24 +219,26 @@ async def test_runtime_counter_and_cancelled_command_state(
     assert not runtime.is_unlocking
 
     # Cancelling the caller during probe cleanup must also cancel the command.
-    started, cleaning = asyncio.Event(), asyncio.Event()
+    cleaning, finish = asyncio.Event(), asyncio.Event()
 
     async def probe():
-        started.set()
-        try:
-            await asyncio.Future()
-        finally:
-            cleaning.set()
-            await asyncio.Future()
+        cleaning.set()
+        await finish.wait()
 
-    runtime._probe_task = asyncio.create_task(probe())
-    await started.wait()
+    probe_task = runtime._probe_task = asyncio.create_task(probe())
+    await cleaning.wait()
     with patch.object(runtime, "_async_send_operation_once") as send:
         command = asyncio.create_task(runtime.async_unlock())
-        await cleaning.wait()
+        await asyncio.sleep(0)
         command.cancel()
         with pytest.raises(asyncio.CancelledError):
             await command
+        assert not probe_task.done()
+        runtime.command_timeout = 0
+        with pytest.raises(HomeAssistantError, match="probe is still running"):
+            await runtime.async_unlock()
+        finish.set()
+        await probe_task
     send.assert_not_awaited()
 
 
