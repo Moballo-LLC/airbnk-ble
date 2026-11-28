@@ -61,8 +61,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     runtime = AirbnkLockRuntime(hass, entry, bootstrap)
     entry.runtime_data = runtime
-    await runtime.async_start()
     entry.async_on_unload(runtime.async_stop)
+    await runtime.async_start()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 

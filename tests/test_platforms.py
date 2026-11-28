@@ -8,10 +8,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from homeassistant.components.cover import CoverDeviceClass, CoverEntityFeature
 from homeassistant.const import EntityCategory
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.airbnk_ble import binary_sensor, cover, lock, sensor
 from custom_components.airbnk_ble.const import DOMAIN, LOCK_STATE_LOCKED
+
+from .ha_helpers import MockConfigEntry
 
 
 def _build_runtime():

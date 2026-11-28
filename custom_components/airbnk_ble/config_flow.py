@@ -294,7 +294,7 @@ class AirbnkBleConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         str(user_input[CONF_NEW_SNINFO]).strip(),
                         str(user_input[CONF_APP_KEY]).strip(),
                     )
-                except AirbnkProtocolError:
+                except (ValueError, IndexError):
                     errors["base"] = "invalid_airbnk_bootstrap"
                 else:
                     await self.async_set_unique_id(
@@ -553,7 +553,7 @@ class AirbnkBleConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     str(user_input[CONF_NEW_SNINFO]).strip(),
                     str(user_input[CONF_APP_KEY]).strip(),
                 )
-            except AirbnkProtocolError:
+            except (ValueError, IndexError):
                 errors["base"] = "invalid_airbnk_bootstrap"
             else:
                 await self.async_set_unique_id(bootstrap.lock_sn)
@@ -594,7 +594,7 @@ class AirbnkBleConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             bootstrap = decrypt_bootstrap(
                 lock.serial_number, lock.new_sninfo, lock.app_key
             )
-        except AirbnkProtocolError:
+        except (ValueError, IndexError):
             return self.async_abort(reason="invalid_airbnk_bootstrap")
 
         try:

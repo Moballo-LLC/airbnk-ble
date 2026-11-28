@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from homeassistant import config_entries
 from homeassistant.const import CONF_EMAIL
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import selector
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.airbnk_ble import async_setup_entry
 from custom_components.airbnk_ble.cloud_api import (
@@ -26,6 +27,30 @@ from custom_components.airbnk_ble.const import (
 )
 
 from .common import build_advertisement_payload, build_bootstrap_fixture
+from .ha_helpers import MockConfigEntry
+
+
+@pytest.fixture(autouse=True)
+async def mock_bluetooth_hardware(hass: HomeAssistant) -> AsyncIterator[None]:
+    """Isolate hardware until scheduled entry setup has finished."""
+    with (
+        patch("homeassistant.components.bluetooth.async_setup", return_value=True),
+        patch(
+            "homeassistant.components.usb.USBDiscovery.async_setup", return_value=None
+        ),
+        patch("homeassistant.components.bluetooth.async_register_callback"),
+        patch("homeassistant.components.bluetooth.async_track_unavailable"),
+        patch(
+            "homeassistant.components.bluetooth.async_last_service_info",
+            return_value=None,
+        ),
+        patch(
+            "homeassistant.components.bluetooth.async_discovered_service_info",
+            return_value=[],
+        ),
+    ):
+        yield
+        await hass.async_block_till_done()
 
 
 async def test_manual_flow_creates_entry_without_raw_bootstrap_secrets(
@@ -35,57 +60,75 @@ async def test_manual_flow_creates_entry_without_raw_bootstrap_secrets(
 
     fixture = build_bootstrap_fixture()
 
-    with patch(
-        "homeassistant.config_entries.async_process_deps_reqs",
-        new=AsyncMock(return_value=None),
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": config_entries.SOURCE_USER},
+    )
+    assert result["type"] == "menu"
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {"next_step_id": "manual"},
+    )
+    assert result["type"] == "form"
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            "lock_sn": fixture["lock_sn"],
+            "new_sninfo": fixture["new_sninfo"],
+            "app_key": "x" * 21,
+        },
+    )
+    assert result["errors"] == {"base": "invalid_airbnk_bootstrap"}
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            "name": "Front Gate",
+            "lock_sn": fixture["lock_sn"],
+            "new_sninfo": fixture["new_sninfo"],
+            "app_key": fixture["app_key"],
+        },
+    )
+    assert result["step_id"] == "confirm_lock"
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            "name": "Front Gate",
+            "lock_icon": "mdi:mailbox-up-outline",
+            "mac_address": "AA:BB:CC:DD:EE:FF",
+            "reverse_commands": False,
+            "supports_remote_lock": False,
+            "supports_remote_unlock": True,
+            "expose_cover": False,
+            "retry_count": 3,
+            "command_timeout": 15,
+            "connectivity_probe_interval": 0,
+            "unavailable_after": 60,
+        },
+    )
+    assert result["type"] == "create_entry"
+    await hass.async_block_till_done()
+    entry = result["result"]
+    assert entry.state is config_entries.ConfigEntryState.LOADED
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    with (
+        patch(
+            "custom_components.airbnk_ble.AirbnkLockRuntime.async_start",
+            side_effect=RuntimeError("simulated partial startup"),
+        ),
+        patch("custom_components.airbnk_ble.AirbnkLockRuntime.async_stop") as stop,
     ):
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN,
-            context={"source": config_entries.SOURCE_USER},
-        )
-        assert result["type"] == "menu"
-
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"],
-            {"next_step_id": "manual"},
-        )
-        assert result["type"] == "form"
-
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"],
-            {
-                "name": "Front Gate",
-                "lock_sn": fixture["lock_sn"],
-                "new_sninfo": fixture["new_sninfo"],
-                "app_key": fixture["app_key"],
-            },
-        )
-        assert result["step_id"] == "confirm_lock"
-
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"],
-            {
-                "name": "Front Gate",
-                "lock_icon": "mdi:mailbox-up-outline",
-                "mac_address": "AA:BB:CC:DD:EE:FF",
-                "reverse_commands": False,
-                "supports_remote_lock": False,
-                "supports_remote_unlock": True,
-                "expose_cover": False,
-                "retry_count": 3,
-                "command_timeout": 15,
-                "connectivity_probe_interval": 0,
-                "unavailable_after": 60,
-            },
-        )
-        assert result["type"] == "create_entry"
-        assert "app_key" not in result["data"]
-        assert "new_sninfo" not in result["data"]
-        assert "name" not in result["data"]
-        assert result["options"]["name"] == "Front Gate"
-        assert result["options"]["lock_icon"] == "mdi:mailbox-up-outline"
-        assert result["options"]["supports_remote_unlock"] is True
-        assert result["options"]["expose_cover"] is False
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+        stop.assert_awaited_once_with()
+    assert "app_key" not in result["data"]
+    assert "new_sninfo" not in result["data"]
+    assert "name" not in result["data"]
+    assert result["options"]["name"] == "Front Gate"
+    assert result["options"]["lock_icon"] == "mdi:mailbox-up-outline"
+    assert result["options"]["supports_remote_unlock"] is True
+    assert result["options"]["expose_cover"] is False
 
 
 async def test_cloud_flow_prefers_matching_discovered_lock(
@@ -408,7 +451,7 @@ def test_manifest_bluetooth_matchers_cover_vendor_and_service_uuid() -> None:
         {
             "connectable": True,
             "service_uuid": "0000abab-0000-1000-8000-00805f9b34fb",
-        }
+        },
     ]
     assert {
         "connectable": True,
@@ -431,7 +474,7 @@ def test_pyairbnk_requirement_matches_manifest_pin() -> None:
     )
     test_requirement = next(
         line.strip()
-        for line in (root / "requirements_test.txt")
+        for line in (root / "requirements_test_common.txt")
         .read_text(encoding="utf-8")
         .splitlines()
         if line.startswith("pyairbnk==")

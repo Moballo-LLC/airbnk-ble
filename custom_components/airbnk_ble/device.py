@@ -10,7 +10,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from homeassistant.components import bluetooth
 from homeassistant.const import CONF_NAME
@@ -29,11 +29,9 @@ from .airbnk import (
     extract_manufacturer_payload,
     normalize_battery_profile,
     parse_advertisement_data,
-    parse_status_response,
     validate_entry_options,
 )
 from .const import (
-    AIRBNK_STATUS_CHARACTERISTIC_UUID,
     CONF_BATTERY_PROFILE,
     CONF_COMMAND_TIMEOUT,
     CONF_CONNECTIVITY_PROBE_INTERVAL,
@@ -66,7 +64,6 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 AGE_UPDATE_INTERVAL_SECONDS = 15
-READ_STATUS_RETRY_DELAY_SECONDS = 0.1
 SLOW_COMMAND_LOG_SECONDS = 5.0
 CONNECTIVITY_PROBE_TIMEOUT_SECONDS = 10.0
 COMMAND_RETRY_DELAY_SECONDS = 0.5
@@ -159,14 +156,14 @@ class AirbnkLockRuntime:
     def device_info(self) -> DeviceInfo:
         """Build device registry info."""
 
-        info: DeviceInfo = {
-            "identifiers": {(DOMAIN, self.lock_sn)},
-            "connections": {(CONNECTION_BLUETOOTH, self.address)},
-            "name": self.name,
-            "manufacturer": "Airbnk",
-            "model": self.bootstrap.lock_model,
-            "serial_number": self.lock_sn,
-        }
+        info = DeviceInfo(
+            identifiers={(DOMAIN, self.lock_sn)},
+            connections={(CONNECTION_BLUETOOTH, self.address)},
+            name=self.name,
+            manufacturer="Airbnk",
+            model=self.bootstrap.lock_model,
+            serial_number=self.lock_sn,
+        )
         if self.state.firmware_version:
             info["sw_version"] = self.state.firmware_version
         return info
@@ -255,9 +252,8 @@ class AirbnkLockRuntime:
             self.address,
         )
 
-    @callback
-    def async_stop(self) -> None:
-        """Stop runtime subscriptions."""
+    async def async_stop(self) -> None:
+        """Remove subscriptions and let an active probe finish disconnecting."""
 
         if self._unsub_ble_callback is not None:
             self._unsub_ble_callback()
@@ -269,8 +265,11 @@ class AirbnkLockRuntime:
             self._unsub_interval()
             self._unsub_interval = None
         if self._probe_task is not None:
-            self._probe_task.cancel()
-            self._probe_task = None
+            # The HA-owned task retains the link until the backend disconnects,
+            # even if entry teardown times out or is itself cancelled.
+            await asyncio.wait(
+                {self._probe_task}, timeout=CONNECTIVITY_PROBE_TIMEOUT_SECONDS
+            )
 
     @callback
     def register_callback(self, callback_func: Callable[[], None]) -> CALLBACK_TYPE:
@@ -373,7 +372,7 @@ class AirbnkLockRuntime:
     async def _async_execute_operation(self, requested_operation: int) -> None:
         """Serialize an active command to the lock."""
 
-        await self._async_cancel_connectivity_probe()
+        await self._async_wait_for_connectivity_probe()
         if self._command_lock.locked():
             raise HomeAssistantError("An Airbnk lock command is already in progress")
         if self.state.lock_events is None:
@@ -408,57 +407,56 @@ class AirbnkLockRuntime:
             self.state.last_wire_operation = wire_operation
             self._notify_callbacks()
 
-            last_error = "Unknown AirBnk command failure"
-            total_attempts = self.retry_count + 1
-            operation_name = self._operation_name(requested_operation)
-            for attempt in range(total_attempts):
-                _LOGGER.debug(
-                    "Starting AirBnk %s command attempt %s/%s for %s",
+            try:
+                last_error = "Unknown AirBnk command failure"
+                total_attempts = self.retry_count + 1
+                operation_name = self._operation_name(requested_operation)
+                for attempt in range(total_attempts):
+                    _LOGGER.debug(
+                        "Starting AirBnk %s command attempt %s/%s for %s",
+                        operation_name,
+                        attempt + 1,
+                        total_attempts,
+                        self.address,
+                    )
+                    try:
+                        await self._async_send_operation_once(
+                            requested_operation, wire_operation
+                        )
+                    except Exception as err:  # noqa: BLE001
+                        last_error = str(err)
+                        self.state.last_error = last_error
+                        self._notify_callbacks()
+                        if attempt < self.retry_count:
+                            _LOGGER.warning(
+                                "Airbnk %s command attempt %s/%s failed for %s: "
+                                "%s; retrying in %.1fs",
+                                operation_name,
+                                attempt + 1,
+                                total_attempts,
+                                self.address,
+                                err,
+                                COMMAND_RETRY_DELAY_SECONDS,
+                            )
+                            await asyncio.sleep(COMMAND_RETRY_DELAY_SECONDS)
+                            continue
+                    else:
+                        self.state.last_error = "ok"
+                        return
+
+                _LOGGER.error(
+                    "AirBnk %s command failed after %s/%s attempts for %s: %s",
                     operation_name,
-                    attempt + 1,
+                    total_attempts,
                     total_attempts,
                     self.address,
+                    last_error,
                 )
-                try:
-                    await self._async_send_operation_once(
-                        requested_operation, wire_operation
-                    )
-                except Exception as err:  # noqa: BLE001
-                    last_error = str(err)
-                    self.state.last_error = last_error
-                    self._notify_callbacks()
-                    if attempt < self.retry_count:
-                        _LOGGER.warning(
-                            "Airbnk %s command attempt %s/%s failed for %s: "
-                            "%s; retrying in %.1fs",
-                            operation_name,
-                            attempt + 1,
-                            total_attempts,
-                            self.address,
-                            err,
-                            COMMAND_RETRY_DELAY_SECONDS,
-                        )
-                        await asyncio.sleep(COMMAND_RETRY_DELAY_SECONDS)
-                        continue
-                else:
-                    self.state.last_error = "ok"
-                    self._operation = None
-                    self.state.command_in_progress = None
-                    self._notify_callbacks()
-                    return
-
-            _LOGGER.error(
-                "AirBnk %s command failed after %s/%s attempts for %s: %s",
-                operation_name,
-                total_attempts,
-                total_attempts,
-                self.address,
-                last_error,
-            )
-            self._operation = None
-            self.state.command_in_progress = None
-            self._notify_callbacks()
-            raise HomeAssistantError(last_error)
+                raise HomeAssistantError(last_error)
+            finally:
+                self._operation = None
+                self.state.command_in_progress = None
+                self._notify_callbacks()
 
     async def _async_send_operation_once(
         self,
@@ -491,49 +489,6 @@ class AirbnkLockRuntime:
             requested_operation=requested_operation,
             wire_operation=wire_operation,
             total_elapsed=total_elapsed,
-            connect_elapsed=0.0,
-            frame_one_elapsed=0.0,
-            frame_two_elapsed=0.0,
-            status_elapsed=0.0,
-        )
-
-    async def _async_read_status_until_valid(self, client: Any) -> None:
-        """Read FFF3 until the lock returns a valid status frame or timeout expires."""
-
-        deadline = time.monotonic() + self.command_timeout
-        last_payload_hex: str | None = None
-        last_error: Exception | None = None
-
-        while time.monotonic() < deadline:
-            payload = bytes(
-                await client.read_gatt_char(AIRBNK_STATUS_CHARACTERISTIC_UUID)
-            )
-            if payload:
-                last_payload_hex = payload.hex().upper()
-                try:
-                    parsed = parse_status_response(payload)
-                except AirbnkProtocolError as err:
-                    last_error = err
-                else:
-                    self._remember_status_debug(parsed, payload_hex=last_payload_hex)
-                    if self._status_response_is_transient(parsed):
-                        last_error = AirbnkProtocolError(
-                            "Transient AirBnk status response "
-                            f"(state={parsed.state_byte:02X}, "
-                            f"tail={parsed.trailing_byte:02X})"
-                        )
-                        continue
-                    self._apply_status_response(parsed)
-                    return
-            await asyncio.sleep(READ_STATUS_RETRY_DELAY_SECONDS)
-
-        detail = ""
-        if last_payload_hex:
-            detail = f" Last payload: {last_payload_hex}."
-        if last_error:
-            detail += f" Last parse error: {last_error}."
-        raise HomeAssistantError(
-            f"Timed out waiting for a valid AirBnk status response.{detail}"
         )
 
     def _apply_advertisement(
@@ -709,12 +664,8 @@ class AirbnkLockRuntime:
         requested_operation: int,
         wire_operation: int,
         total_elapsed: float,
-        connect_elapsed: float,
-        frame_one_elapsed: float,
-        frame_two_elapsed: float,
-        status_elapsed: float,
     ) -> None:
-        """Log per-stage timing for successful AirBnk commands."""
+        """Log total elapsed time for successful AirBnk commands."""
 
         operation_name = self._operation_name(requested_operation)
         wire_name = self._operation_name(wire_operation)
@@ -724,16 +675,11 @@ class AirbnkLockRuntime:
         log(
             (
                 "AirBnk %s command for %s completed in %.2fs "
-                "(connect=%.2fs, frame1=%.2fs, frame2=%.2fs, status=%.2fs, "
-                "wire=%s, source=%s, state=%s, status_bits=%s, rssi=%s)"
+                "(wire=%s, source=%s, state=%s, status_bits=%s, rssi=%s)"
             ),
             operation_name,
             self.address,
             total_elapsed,
-            connect_elapsed,
-            frame_one_elapsed,
-            frame_two_elapsed,
-            status_elapsed,
             wire_name,
             self.state.last_source,
             self._lock_state_label(self.state.lock_state),
@@ -750,17 +696,6 @@ class AirbnkLockRuntime:
         if operation == OPERATION_UNLOCK:
             return "unlock"
         return str(operation)
-
-    @staticmethod
-    def _status_response_is_transient(parsed: StatusResponseData) -> bool:
-        """Return whether the lock is still reporting a placeholder payload."""
-
-        # The AirBnk gateway reference keeps polling FFF3 until the *final byte
-        # of the raw payload* is no longer 0x00. A legitimate unlocked response
-        # can still have a state byte of 0x00, so using the decoded state byte
-        # here suppresses real unlock confirmations and breaks history/state
-        # updates in Home Assistant.
-        return parsed.trailing_byte == 0x00
 
     def _remember_status_debug(
         self, parsed: StatusResponseData, *, payload_hex: str
@@ -868,15 +803,18 @@ class AirbnkLockRuntime:
                     "AirBnk connectivity probe failed for %s: %s", self.address, err
                 )
 
-    async def _async_cancel_connectivity_probe(self) -> None:
-        """Cancel a background reachability probe before running a command."""
+    async def _async_wait_for_connectivity_probe(self) -> None:
+        """Let a bounded probe finish disconnecting before running a command."""
 
         task = self._probe_task
         if task is None or task.done():
             return
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
+        # Wait without cancelling a probe that may already be disconnecting.
+        done, _ = await asyncio.wait({task}, timeout=self.command_timeout)
+        if not done:
+            raise HomeAssistantError("Bluetooth connectivity probe is still running")
+        if task.cancelled():
+            raise HomeAssistantError("Bluetooth connectivity probe was stopped")
 
     @callback
     def _async_handle_probe_done(self, task: asyncio.Task[None]) -> None:

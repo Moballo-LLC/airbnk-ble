@@ -276,3 +276,10 @@ async def test_async_request_raises_helpful_transport_error() -> None:
 
     assert str(err.value) == "Could not reach the Airbnk cloud: Connection error"
     assert "user@example.com" not in str(err.value)
+
+
+async def test_separate_cloud_flows_reuse_both_managed_sessions(hass):
+    first, second = AirbnkCloudClient(hass), AirbnkCloudClient(hass)
+    assert first._session is second._session
+    assert first._ipv4_session is second._ipv4_session
+    assert first._session is not first._ipv4_session

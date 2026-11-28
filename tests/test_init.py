@@ -6,7 +6,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from homeassistant.core import HomeAssistant
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.airbnk_ble import (
     async_remove_entry,
@@ -17,6 +16,7 @@ from custom_components.airbnk_ble import (
 from custom_components.airbnk_ble.const import DOMAIN
 
 from .common import build_bootstrap_fixture
+from .ha_helpers import MockConfigEntry
 
 
 async def test_async_setup_initializes_domain_storage(hass: HomeAssistant) -> None:

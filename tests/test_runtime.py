@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.airbnk_ble.airbnk import (
     BootstrapData,
@@ -22,6 +22,7 @@ from custom_components.airbnk_ble.device import AirbnkLockRuntime
 from custom_components.airbnk_ble.profiles import get_model_profile
 
 from .common import build_advertisement_payload, build_status_payload
+from .ha_helpers import MockConfigEntry
 
 
 async def test_runtime_applies_advertisement_and_status_updates(
@@ -54,6 +55,7 @@ async def test_runtime_applies_advertisement_and_status_updates(
     )
     runtime = AirbnkLockRuntime(hass, entry, bootstrap)
 
+    assert "sw_version" not in runtime.device_info
     advert = parse_advertisement_data(
         build_advertisement_payload(serial_fragment=bootstrap.lock_sn[:9]),
         expected_lock_sn=bootstrap.lock_sn,
@@ -66,6 +68,7 @@ async def test_runtime_applies_advertisement_and_status_updates(
         .upper(),
     )
 
+    assert runtime.device_info["sw_version"] == "1.2.3"
     assert runtime.state.available is True
     assert runtime.state.lock_events == 1
     assert runtime.state.battery_percent is not None
@@ -167,10 +170,10 @@ async def test_runtime_rejects_unlock_when_remote_unlock_is_disabled(
     assert runtime.state.last_wire_operation is None
 
 
-async def test_runtime_requires_advert_before_command(
+async def test_runtime_counter_and_cancelled_command_state(
     hass: HomeAssistant,
 ) -> None:
-    """Commands should fail until the lock counter has been discovered."""
+    """Require the counter and clear in-progress state on cancellation."""
 
     profile = get_model_profile("B100")
     bootstrap = BootstrapData(
@@ -203,6 +206,45 @@ async def test_runtime_requires_advert_before_command(
 
     with pytest.raises(HomeAssistantError, match="lock counter is unknown"):
         await runtime.async_unlock()
+
+    runtime.state.lock_events = 1
+    with (
+        patch.object(
+            runtime, "_async_send_operation_once", side_effect=asyncio.CancelledError
+        ),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await runtime.async_unlock()
+    assert runtime.state.command_in_progress is None
+    assert not runtime.is_unlocking
+
+    # Cancelling the caller during probe cleanup must also cancel the command.
+    cleaning, finish = asyncio.Event(), asyncio.Event()
+
+    async def probe():
+        cleaning.set()
+        await finish.wait()
+
+    probe_task = runtime._probe_task = asyncio.create_task(probe())
+    await cleaning.wait()
+    with patch.object(runtime, "_async_send_operation_once") as send:
+        command = asyncio.create_task(runtime.async_unlock())
+        await asyncio.sleep(0)
+        command.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await command
+        assert not probe_task.done()
+        runtime.command_timeout = 0
+        with pytest.raises(HomeAssistantError, match="probe is still running"):
+            await runtime.async_unlock()
+        stop = asyncio.create_task(runtime.async_stop())
+        await asyncio.sleep(0)
+        assert not stop.done()
+        assert runtime._probe_task is probe_task
+        finish.set()
+        await stop
+        await probe_task
+    send.assert_not_awaited()
 
 
 async def test_runtime_helper_logic_for_reverse_restore_and_transient_status(
@@ -249,7 +291,6 @@ async def test_runtime_helper_logic_for_reverse_restore_and_transient_status(
 
     transient = parse_status_response(build_status_payload(trailing_byte=0x00))
     runtime._remember_status_debug(transient, payload_hex="AA00")  # noqa: SLF001
-    assert runtime._status_response_is_transient(transient) is True  # noqa: SLF001
     assert runtime.state.last_status_payload_hex == "AA00"
 
 
