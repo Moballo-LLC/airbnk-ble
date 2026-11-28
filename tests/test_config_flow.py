@@ -121,7 +121,7 @@ async def test_manual_flow_creates_entry_without_raw_bootstrap_secrets(
         patch("custom_components.airbnk_ble.AirbnkLockRuntime.async_stop") as stop,
     ):
         assert not await hass.config_entries.async_setup(entry.entry_id)
-        stop.assert_called_once_with()
+        stop.assert_awaited_once_with()
     assert "app_key" not in result["data"]
     assert "new_sninfo" not in result["data"]
     assert "name" not in result["data"]

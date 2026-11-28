@@ -252,9 +252,8 @@ class AirbnkLockRuntime:
             self.address,
         )
 
-    @callback
-    def async_stop(self) -> None:
-        """Stop runtime subscriptions."""
+    async def async_stop(self) -> None:
+        """Remove subscriptions and let an active probe finish disconnecting."""
 
         if self._unsub_ble_callback is not None:
             self._unsub_ble_callback()
@@ -266,8 +265,11 @@ class AirbnkLockRuntime:
             self._unsub_interval()
             self._unsub_interval = None
         if self._probe_task is not None:
-            self._probe_task.cancel()
-            self._probe_task = None
+            # The HA-owned task retains the link until the backend disconnects,
+            # even if entry teardown times out or is itself cancelled.
+            await asyncio.wait(
+                {self._probe_task}, timeout=CONNECTIVITY_PROBE_TIMEOUT_SECONDS
+            )
 
     @callback
     def register_callback(self, callback_func: Callable[[], None]) -> CALLBACK_TYPE:

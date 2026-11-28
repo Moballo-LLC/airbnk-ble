@@ -237,7 +237,12 @@ async def test_runtime_counter_and_cancelled_command_state(
         runtime.command_timeout = 0
         with pytest.raises(HomeAssistantError, match="probe is still running"):
             await runtime.async_unlock()
+        stop = asyncio.create_task(runtime.async_stop())
+        await asyncio.sleep(0)
+        assert not stop.done()
+        assert runtime._probe_task is probe_task
         finish.set()
+        await stop
         await probe_task
     send.assert_not_awaited()
 
