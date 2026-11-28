@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Home Assistant 2026.10 compatibility: config flow schemas type as
+  `probatio` (falling back to `voluptuous` on older releases), and the test
+  requirements add `serialx` and `dbus-fast`, which the newer `usb` and
+  `bluetooth` components need outside Linux CI.
+
 ## 2.2.1 - 2026-06-30
 
 - Clarified lock capability and optional cover wording in setup, options,

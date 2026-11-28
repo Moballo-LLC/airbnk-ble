@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceEntry
+from homeassistant.helpers import device_registry as dr
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.airbnk_ble.diagnostics import (
@@ -87,32 +86,19 @@ async def test_device_diagnostics_include_device_metadata(
     runtime.connectivity_probe_interval = 0
     mock_config_entry.runtime_data = runtime
 
-    device = DeviceEntry(
-        area_id=None,
-        config_entries={mock_config_entry.entry_id},
-        config_entries_subentries={},
-        connections=set(),
-        created_at=datetime.now(UTC),
-        disabled_by=None,
-        entry_type=None,
-        hw_version=None,
-        id="device-id",
-        identifiers=set(),
-        labels=set(),
+    mock_config_entry.add_to_hass(hass)
+    # The registry's public API is stable across Home Assistant releases,
+    # unlike the DeviceEntry constructor's keyword arguments.
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=mock_config_entry.entry_id,
+        identifiers={("airbnk_ble", "front-gate")},
         manufacturer="Airbnk",
         model="B100",
-        model_id=None,
-        modified_at=datetime.now(UTC),
         name="Front Gate",
-        name_by_user=None,
-        primary_config_entry=mock_config_entry.entry_id,
-        serial_number=None,
-        suggested_area=None,
-        sw_version=None,
-        via_device_id=None,
     )
 
     diagnostics = await async_get_device_diagnostics(hass, mock_config_entry, device)
 
-    assert diagnostics["device"]["id"] == "device-id"
+    assert diagnostics["device"]["id"] == device.id
+    assert diagnostics["device"]["model"] == "B100"
     assert diagnostics["config_entry"]["entry"]["lock_sn"] == "**REDACTED**"
