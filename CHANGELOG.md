@@ -1,7 +1,14 @@
 # Changelog
 
-## Unreleased
+## 2.2.2 - 2026-11-28
 
+- Fix device registration on current Home Assistant while keeping compatibility
+  with older Core releases. Test the integration against five Core releases.
+- Preserve Bluetooth disconnect cleanup when a command is cancelled or a
+  config entry is unloaded, and release subscriptions when setup fails.
+- Redact sensitive legacy setup values and transport errors from diagnostics.
+- Pin the runtime and test dependency to `pyairbnk==1.2.1` for improved BLE
+  timeout handling and validation of cloud and bootstrap data.
 - Home Assistant 2026.10 compatibility: config flow schemas type as
   `probatio` (falling back to `voluptuous` on older releases), and the test
   requirements add `serialx` and `dbus-fast`, which the newer `usb` and
