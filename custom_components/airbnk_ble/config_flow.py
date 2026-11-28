@@ -6,7 +6,12 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
-import voluptuous as vol
+try:
+    # Home Assistant 2026.10+ types flow schemas as probatio and serves the
+    # voluptuous import from it; older releases ship voluptuous itself.
+    import probatio as vol
+except ImportError:  # pragma: no cover - Home Assistant before 2026.10
+    import voluptuous as vol  # type: ignore[no-redef]
 from homeassistant import config_entries
 from homeassistant.components.bluetooth import (
     BluetoothServiceInfoBleak,
