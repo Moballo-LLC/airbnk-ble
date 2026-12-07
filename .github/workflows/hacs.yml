@@ -17,28 +17,38 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - id: hacs
-        uses: hacs/action@main
-        # The HACS action looks the pull request head branch up through the
-        # GitHub API. If the pull request merges before this job runs, the
-        # branch is deleted and the action fails with "Not Found". The next
-        # step decides whether that failure stands.
-        continue-on-error: ${{ github.event_name == 'pull_request' }}
-        with:
-          category: integration
-      - name: Settle HACS failure for a merged pull request
-        if: github.event_name == 'pull_request' && steps.hacs.outcome == 'failure'
+      - name: Check pull request head branch
+        id: head
+        if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PR_URL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
         run: |
-          # Only a pull request GitHub confirms as merged is settled here: the
-          # push run on main validates its merge commit. Any other state, or a
-          # failed lookup, keeps the validation failure.
-          merged="$(gh api "$PR_URL" --jq '.merged' || echo unknown)"
-          if [ "$merged" = "true" ]; then
-            echo "::notice::HACS could not validate the pull request head after it merged; the push run on main validates the merge commit."
+          branch=$(jq -rn --arg ref "$HEAD_REF" '$ref | @uri')
+          response=$(curl --silent --show-error --max-time 15 \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            --header "Accept: application/vnd.github+json" \
+            --write-out '\n%{http_code}' \
+            "$GITHUB_API_URL/repos/$HEAD_REPO/branches/$branch")
+          status=${response##*$'\n'}
+          if [ "$status" = 200 ]; then
             exit 0
           fi
-          echo "::error::HACS validation failed (pull request merged: $merged)."
+
+          # Check before HACS runs so a later merge cannot hide a validation failure.
+          if [ "$status" = 404 ] &&
+            jq -e '.message == "Branch not found"' <<< "${response%$'\n'*}" > /dev/null &&
+            merged=$(gh api "$PR_URL" --jq '.merged') && [ "$merged" = true ]; then
+            echo "deleted=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::The merged pull request's head branch was deleted. The main push validates the merge commit."
+            exit 0
+          fi
+
+          echo "::error::Pull request head branch lookup failed (HTTP $status)."
           exit 1
+      - uses: hacs/action@main
+        if: steps.head.outputs.deleted != 'true'
+        with:
+          category: integration
