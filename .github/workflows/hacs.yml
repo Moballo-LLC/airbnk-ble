@@ -9,6 +9,7 @@ on:
       - main
 
 permissions:
+  actions: read
   contents: read
   pull-requests: read
 
@@ -31,14 +32,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_URL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          HACS_RUNS_URL: repos/${{ github.repository }}/actions/workflows/hacs.yml/runs
         run: |
-          # Only a pull request GitHub confirms as merged is settled here: the
-          # push run on main validates its merge commit. Any other state, or a
-          # failed lookup, keeps the validation failure.
-          merged="$(gh api "$PR_URL" --jq '.merged' || echo unknown)"
-          if [ "$merged" = "true" ]; then
-            echo "::notice::HACS could not validate the pull request head after it merged; the push run on main validates the merge commit."
+          # The event can carry a test merge SHA from before the PR merged.
+          # Require GitHub's current merged SHA to match the event SHA.
+          if [ -n "$MERGE_SHA" ] &&
+            merged_sha="$(gh api "$PR_URL" --jq 'select(.merged == true) | .merge_commit_sha // empty')" &&
+            [ "$merged_sha" = "$MERGE_SHA" ] &&
+            run="$(gh api --method GET "$HACS_RUNS_URL" \
+              -f branch=main -f event=push -f head_sha="$MERGE_SHA" -f per_page=1 \
+              --jq '.workflow_runs[0]
+                | select(.status == "completed" and .event == "push" and .head_branch == "main")
+                | [.head_sha, .conclusion] | join(":")')" &&
+            [ "$run" = "$MERGE_SHA:success" ]; then
+            echo "::notice::HACS validation succeeded on main for merge commit $MERGE_SHA."
             exit 0
           fi
-          echo "::error::HACS validation failed (pull request merged: $merged)."
+          echo "::error::HACS validation failed and no successful run for the exact merge commit was confirmed."
           exit 1
