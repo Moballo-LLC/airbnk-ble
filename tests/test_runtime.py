@@ -25,6 +25,17 @@ from .common import build_advertisement_payload, build_status_payload
 from .ha_helpers import MockConfigEntry
 
 
+def _device_text(info, key):
+    """Read a text DeviceInfo field from a TypedDict or the newer dataclass.
+
+    The dataclass defaults unset fields to an undefined sentinel; any
+    non-string value is reported as unset.
+    """
+
+    value = info.get(key) if isinstance(info, dict) else getattr(info, key, None)
+    return value if isinstance(value, str) else None
+
+
 async def test_runtime_applies_advertisement_and_status_updates(
     hass: HomeAssistant,
 ) -> None:
@@ -55,7 +66,7 @@ async def test_runtime_applies_advertisement_and_status_updates(
     )
     runtime = AirbnkLockRuntime(hass, entry, bootstrap)
 
-    assert "sw_version" not in runtime.device_info
+    assert _device_text(runtime.device_info, "sw_version") is None
     advert = parse_advertisement_data(
         build_advertisement_payload(serial_fragment=bootstrap.lock_sn[:9]),
         expected_lock_sn=bootstrap.lock_sn,
@@ -68,7 +79,7 @@ async def test_runtime_applies_advertisement_and_status_updates(
         .upper(),
     )
 
-    assert runtime.device_info["sw_version"] == "1.2.3"
+    assert _device_text(runtime.device_info, "sw_version") == "1.2.3"
     assert runtime.state.available is True
     assert runtime.state.lock_events == 1
     assert runtime.state.battery_percent is not None

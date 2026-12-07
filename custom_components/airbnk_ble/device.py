@@ -156,7 +156,19 @@ class AirbnkLockRuntime:
     def device_info(self) -> DeviceInfo:
         """Build device registry info."""
 
-        info = DeviceInfo(
+        # Pass every field to the constructor: newer Home Assistant releases
+        # build DeviceInfo as a dataclass that rejects item assignment.
+        if self.state.firmware_version:
+            return DeviceInfo(
+                identifiers={(DOMAIN, self.lock_sn)},
+                connections={(CONNECTION_BLUETOOTH, self.address)},
+                name=self.name,
+                manufacturer="Airbnk",
+                model=self.bootstrap.lock_model,
+                serial_number=self.lock_sn,
+                sw_version=self.state.firmware_version,
+            )
+        return DeviceInfo(
             identifiers={(DOMAIN, self.lock_sn)},
             connections={(CONNECTION_BLUETOOTH, self.address)},
             name=self.name,
@@ -164,9 +176,6 @@ class AirbnkLockRuntime:
             model=self.bootstrap.lock_model,
             serial_number=self.lock_sn,
         )
-        if self.state.firmware_version:
-            info["sw_version"] = self.state.firmware_version
-        return info
 
     @property
     def is_locked(self) -> bool | None:
