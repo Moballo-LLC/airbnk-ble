@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import typing as ha_typing
 
 from custom_components.airbnk_ble.airbnk import (
     BootstrapData,
@@ -66,7 +67,16 @@ async def test_runtime_applies_advertisement_and_status_updates(
     )
     runtime = AirbnkLockRuntime(hass, entry, bootstrap)
 
-    assert _device_text(runtime.device_info, "sw_version") is None
+    device_info = runtime.device_info
+    if isinstance(device_info, dict):
+        assert "sw_version" not in device_info
+    else:
+        undefined = (
+            ha_typing.Undefined
+            if hasattr(ha_typing, "Undefined")
+            else ha_typing.UNDEFINED
+        )
+        assert device_info.sw_version is undefined
     advert = parse_advertisement_data(
         build_advertisement_payload(serial_fragment=bootstrap.lock_sn[:9]),
         expected_lock_sn=bootstrap.lock_sn,
