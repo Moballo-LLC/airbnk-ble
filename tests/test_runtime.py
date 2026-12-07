@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -18,7 +19,11 @@ from custom_components.airbnk_ble.airbnk import (
     parse_advertisement_data,
     parse_status_response,
 )
-from custom_components.airbnk_ble.const import OPERATION_LOCK, OPERATION_UNLOCK
+from custom_components.airbnk_ble.const import (
+    MANUFACTURER_ID_AIRBNK,
+    OPERATION_LOCK,
+    OPERATION_UNLOCK,
+)
 from custom_components.airbnk_ble.device import AirbnkLockRuntime
 from custom_components.airbnk_ble.profiles import get_model_profile
 
@@ -83,7 +88,9 @@ async def test_runtime_applies_advertisement_and_status_updates(
     )
     runtime._apply_advertisement(  # noqa: SLF001
         advert,
-        SimpleNamespace(rssi=-60, source="local", connectable=False, device=None),
+        SimpleNamespace(
+            rssi=-60, source="local", connectable=False, device=None, time=monotonic()
+        ),
         payload_hex=build_advertisement_payload(serial_fragment=bootstrap.lock_sn[:9])
         .hex()
         .upper(),
@@ -99,6 +106,70 @@ async def test_runtime_applies_advertisement_and_status_updates(
 
     assert runtime.state.lock_events == 1
     assert runtime.state.voltage == 3.0
+
+
+async def test_runtime_reload_preserves_stale_cached_advertisement(
+    hass: HomeAssistant,
+) -> None:
+    """Reloading the runtime should not refresh a cached advertisement's age."""
+
+    profile = get_model_profile("B100")
+    bootstrap = BootstrapData(
+        lock_sn="B100LOCK00000001",
+        lock_model="B100",
+        profile=profile.key,
+        manufacturer_key=b"0123456789ABCDEF",
+        binding_key=b"FEDCBA9876543210",
+    )
+    entry = MockConfigEntry(
+        domain="airbnk_ble",
+        title="Front Gate",
+        data=build_entry_data(
+            mac_address="AA:BB:CC:DD:EE:FF",
+            bootstrap=bootstrap,
+            battery_profile=profile.default_battery_profile,
+        ),
+        options=build_entry_options(
+            name="Front Gate", lock_model="B100", unavailable_after=60
+        ),
+    )
+    observed_at = 100.0
+    cached = SimpleNamespace(
+        time=observed_at,
+        rssi=-60,
+        source="local",
+        connectable=False,
+        advertisement=SimpleNamespace(
+            manufacturer_data={MANUFACTURER_ID_AIRBNK: build_advertisement_payload()}
+        ),
+    )
+
+    with (
+        patch("homeassistant.components.bluetooth.async_register_callback"),
+        patch("homeassistant.components.bluetooth.async_track_unavailable"),
+        patch(
+            "homeassistant.components.bluetooth.async_last_service_info",
+            return_value=cached,
+        ),
+        patch("custom_components.airbnk_ble.device.time") as clock,
+    ):
+        clock.monotonic.return_value = observed_at + 1
+        runtime = AirbnkLockRuntime(hass, entry, bootstrap)
+        await runtime.async_start()
+        await runtime.async_stop()
+        assert runtime.state.available and runtime.state.reachable
+
+        clock.monotonic.return_value = observed_at + runtime.unavailable_after + 1
+        reloaded = AirbnkLockRuntime(hass, entry, bootstrap)
+        await reloaded.async_start()
+        await reloaded.async_stop()
+
+        assert reloaded.state.available is False
+        assert reloaded.state.reachable is False
+        assert reloaded.state.last_advert_monotonic == observed_at
+        assert reloaded.state.last_contact_monotonic == observed_at
+        assert reloaded.last_advert_age_seconds == runtime.unavailable_after + 1
+        assert reloaded.state.lock_events == 1
 
 
 async def test_runtime_rejects_lock_when_remote_lock_is_disabled(
