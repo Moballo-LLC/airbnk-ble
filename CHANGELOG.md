@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.3 - 2026-12-06
+
+- Fix Airbnk BLE device registration on Home Assistant 2026.12 when lock
+  firmware information is available.
+- Fix a HACS CI race when a pull request merges before validation can look up
+  its branch. The merge commit is still validated on `main`.
+
 ## 2.2.2 - 2026-11-28
 
 - Fix device registration on current Home Assistant while keeping compatibility
