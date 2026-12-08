@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.2.4 - 2026-12-07
+
+- Preserve the original observation time of cached Bluetooth advertisements.
+  After an integration reload, a stale advertisement no longer makes an
+  offline lock appear available.
+- Make connectivity probe tests independent of CI runner uptime and check how
+  Home Assistant reports an unset firmware version.
+- Require a passing HACS check on the exact merge commit before skipping
+  validation for a merged pull request whose branch was deleted.
+
 ## 2.2.3 - 2026-12-06
 
 - Fix Airbnk BLE device registration on Home Assistant 2026.12 when lock
