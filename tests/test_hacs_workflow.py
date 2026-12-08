@@ -14,13 +14,22 @@ OTHER_SHA = "b" * 40
 
 
 @pytest.fixture
-def check_head(tmp_path, monkeypatch):
-    """Run the workflow's head check with a simulated branch lookup."""
+def workflow_steps():
+    """Read the testable steps from the actual workflow."""
     workflow = yaml.safe_load(WORKFLOW.read_text())
     steps = workflow["jobs"]["validate"]["steps"]
-    script = next(step["run"] for step in steps if step.get("id") == "head")
+    return {step["id"]: step for step in steps if "id" in step}
+
+
+@pytest.fixture
+def run_step(tmp_path, monkeypatch, workflow_steps):
+    """Run a workflow script with a simulated branch lookup."""
     curl = tmp_path / "curl"
-    curl.write_text('#!/bin/bash\nprintf "%s" "$BRANCH_RESPONSE"\n')
+    curl.write_text(
+        "#!/bin/bash\n"
+        '[[ "$BRANCH_RESPONSE" != unavailable ]] || exit 28\n'
+        'printf "%s" "$BRANCH_RESPONSE"\n'
+    )
     curl.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
     monkeypatch.setenv("GITHUB_API_URL", "https://api.example.invalid")
@@ -31,48 +40,60 @@ def check_head(tmp_path, monkeypatch):
     output.touch()
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
 
-    def run(status, message):
+    def run(step_id, status, message):
         body = json.dumps({"message": message})
-        monkeypatch.setenv("BRANCH_RESPONSE", f"{body}\n{status}")
+        response = "unavailable" if status is None else f"{body}\n{status}"
+        monkeypatch.setenv("BRANCH_RESPONSE", response)
+        output.write_text("")
         result = subprocess.run(
-            ["bash", "-eu", "-o", "pipefail", "-c", script],
+            ["bash", "-eu", "-o", "pipefail", "-c", workflow_steps[step_id]["run"]],
             capture_output=True,
             text=True,
             check=False,
             timeout=5,
         )
-        return result.returncode, output.read_text()
+        return result, output.read_text()
 
     return run
 
 
 @pytest.mark.skipif(shutil.which("jq") is None, reason="workflow uses jq")
 @pytest.mark.parametrize(
-    ("status", "message", "expected"),
-    [(200, "OK", 0), (404, "Not Found", 1), (403, "Forbidden", 1)],
-)
-def test_branch_lookup_preserves_hacs_validation(check_head, status, message, expected):
-    assert check_head(status, message) == (expected, "")
-
-
-@pytest.mark.skipif(shutil.which("jq") is None, reason="mock gh uses jq")
-@pytest.mark.parametrize(
-    ("status", "conclusion", "run_sha", "pr_sha", "expected"),
+    ("status", "message", "expected", "expected_output"),
     [
-        pytest.param("missing", None, MERGE_SHA, MERGE_SHA, 1, id="missing"),
-        pytest.param("in_progress", None, MERGE_SHA, MERGE_SHA, 1, id="pending"),
-        pytest.param("completed", "failure", MERGE_SHA, MERGE_SHA, 1, id="failed"),
-        pytest.param("completed", "success", MERGE_SHA, MERGE_SHA, 0, id="success"),
-        pytest.param("unavailable", None, MERGE_SHA, MERGE_SHA, 1, id="unavailable"),
-        pytest.param("completed", "success", OTHER_SHA, MERGE_SHA, 1, id="wrong-run"),
-        pytest.param("completed", "success", MERGE_SHA, OTHER_SHA, 1, id="stale-event"),
-        pytest.param("completed", "success", MERGE_SHA, None, 1, id="unmerged"),
+        (200, "OK", 0, ""),
+        (404, "Branch not found", 0, "deleted=true\n"),
+        (404, "Not Found", 1, ""),
+        (403, "Forbidden", 1, ""),
     ],
 )
-def test_merged_pr_hacs_failure_requires_successful_merge_run(
-    tmp_path, monkeypatch, check_head, status, conclusion, run_sha, pr_sha, expected
+def test_branch_lookup_preserves_hacs_validation(
+    run_step, status, message, expected, expected_output
 ):
-    """Only a completed, successful run for the merged commit settles the check."""
+    result, output = run_step("head", status, message)
+    assert result.returncode == expected
+    assert output == expected_output
+
+
+def test_hacs_fallback_is_wired_to_pull_request_failures(workflow_steps):
+    hacs = workflow_steps["hacs"]
+    fallback = workflow_steps["confirm_main"]
+    assert hacs["uses"] == "hacs/action@main"
+    assert hacs["if"] == "steps.head.outputs.deleted != 'true'"
+    assert hacs["continue-on-error"] == "${{ github.event_name == 'pull_request' }}"
+    step_ids = list(workflow_steps)
+    assert step_ids.index("hacs") < step_ids.index("confirm_main")
+    assert fallback["if"] == (
+        "github.event_name == 'pull_request' && "
+        "(steps.head.outputs.deleted == 'true' || steps.hacs.outcome == 'failure')"
+    )
+    assert fallback["env"]["HEAD_DELETED"] == "${{ steps.head.outputs.deleted }}"
+    assert "continue-on-error" not in fallback
+
+
+@pytest.fixture
+def mock_main_run(tmp_path, monkeypatch):
+    """Mock the pull request and the queried workflow runs."""
     gh = tmp_path / "gh"
     gh.write_text(
         r"""#!/bin/bash
@@ -95,24 +116,87 @@ exec jq -r "${!#}" <<< "$response"
         "HACS_RUNS_URL", "repos/example/example/actions/workflows/hacs.yml/runs"
     )
     monkeypatch.setenv("MERGE_SHA", MERGE_SHA)
-    monkeypatch.setenv(
-        "PR_RESPONSE",
-        json.dumps({"merged": pr_sha is not None, "merge_commit_sha": pr_sha}),
-    )
-    run = {
-        "head_sha": run_sha,
-        "head_branch": "main",
-        "event": "push",
-        "status": status,
-        "conclusion": conclusion,
-    }
-    if status == "unavailable":
-        response = "unavailable"
-    else:
-        response = json.dumps({"workflow_runs": [] if status == "missing" else [run]})
-    monkeypatch.setenv("HACS_RESPONSE", response)
 
-    assert check_head(404, "Branch not found") == (
-        expected,
-        "deleted=true\n" if expected == 0 else "",
-    )
+    def mock(
+        status="completed", conclusion="success", run_sha=MERGE_SHA, pr_sha=MERGE_SHA
+    ):
+        monkeypatch.setenv(
+            "PR_RESPONSE",
+            json.dumps({"merged": pr_sha is not None, "merge_commit_sha": pr_sha}),
+        )
+        run = {
+            "head_sha": run_sha,
+            "head_branch": "main",
+            "event": "push",
+            "status": status,
+            "conclusion": conclusion,
+        }
+        if status == "unavailable":
+            response = "unavailable"
+        else:
+            runs = [] if status == "missing" else [run]
+            response = json.dumps({"workflow_runs": runs})
+        monkeypatch.setenv("HACS_RESPONSE", response)
+
+    return mock
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="workflow uses jq")
+@pytest.mark.parametrize(
+    "already_deleted", [False, True], ids=["action-failed", "precheck"]
+)
+@pytest.mark.parametrize(
+    ("status", "conclusion", "run_sha", "pr_sha", "expected"),
+    [
+        pytest.param("missing", None, MERGE_SHA, MERGE_SHA, 1, id="missing"),
+        pytest.param("in_progress", None, MERGE_SHA, MERGE_SHA, 1, id="pending"),
+        pytest.param("completed", "failure", MERGE_SHA, MERGE_SHA, 1, id="failed"),
+        pytest.param("completed", "success", MERGE_SHA, MERGE_SHA, 0, id="success"),
+        pytest.param("unavailable", None, MERGE_SHA, MERGE_SHA, 1, id="unavailable"),
+        pytest.param("completed", "success", OTHER_SHA, MERGE_SHA, 1, id="wrong-run"),
+        pytest.param("completed", "success", MERGE_SHA, OTHER_SHA, 1, id="stale-event"),
+        pytest.param("completed", "success", MERGE_SHA, None, 1, id="unmerged"),
+    ],
+)
+def test_merged_pr_hacs_failure_requires_successful_merge_run(
+    monkeypatch,
+    run_step,
+    mock_main_run,
+    already_deleted,
+    status,
+    conclusion,
+    run_sha,
+    pr_sha,
+    expected,
+):
+    """Only a completed, successful run for the merged commit settles the check."""
+    mock_main_run(status, conclusion, run_sha, pr_sha)
+    head_status = 404 if already_deleted else 200
+    precheck, output = run_step("head", head_status, "Branch not found")
+    assert precheck.returncode == 0
+    assert output == ("deleted=true\n" if already_deleted else "")
+    monkeypatch.setenv("HEAD_DELETED", "true" if output else "")
+
+    # If the branch initially existed, simulate the fallback after HACS failed.
+    # If it was already deleted, the fallback should use the precheck's proof.
+    retry_status = None if already_deleted else 404
+    result, _ = run_step("confirm_main", retry_status, "Branch not found")
+    assert result.returncode == expected, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="workflow uses jq")
+@pytest.mark.parametrize(
+    ("status", "message"), [(200, "OK"), (404, "Not Found"), (None, "")]
+)
+def test_hacs_failure_requires_confirmed_branch_deletion(
+    monkeypatch, run_step, mock_main_run, status, message
+):
+    mock_main_run()
+    precheck, output = run_step("head", 200, "OK")
+    assert precheck.returncode == 0
+    assert output == ""
+    monkeypatch.setenv("HEAD_DELETED", "")
+
+    result, _ = run_step("confirm_main", status, message)
+    assert result.returncode != 0
+    assert "::notice::" not in result.stdout
