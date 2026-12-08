@@ -257,6 +257,7 @@ class AirbnkLockRuntime:
             self._last_known_ble_device is None
             and connectable_info is not None
             and connectable_info.connectable
+            and self._parse_matching_advertisement(connectable_info) is not None
         ):
             self._last_known_ble_device = connectable_info.device
 
@@ -337,9 +338,25 @@ class AirbnkLockRuntime:
     ) -> None:
         """Handle an incoming Bluetooth advertisement."""
 
+        advertisement = self._parse_matching_advertisement(service_info)
+        if advertisement is None:
+            return
+
+        parsed, manufacturer_payload = advertisement
+        self._apply_advertisement(
+            parsed,
+            service_info,
+            payload_hex=manufacturer_payload.hex().upper(),
+        )
+
+    def _parse_matching_advertisement(
+        self, service_info: BluetoothServiceInfoBleak
+    ) -> tuple[AdvertisementData, bytes] | None:
+        """Parse the advertisement only if it matches the configured lock."""
+
         manufacturer_payload = self._extract_airbnk_payload(service_info.advertisement)
         if manufacturer_payload is None:
-            return
+            return None
 
         try:
             parsed = parse_advertisement_data(
@@ -352,13 +369,9 @@ class AirbnkLockRuntime:
                 self.address,
                 err,
             )
-            return
+            return None
 
-        self._apply_advertisement(
-            parsed,
-            service_info,
-            payload_hex=manufacturer_payload.hex().upper(),
-        )
+        return parsed, manufacturer_payload
 
     @callback
     def _async_handle_unavailable(
