@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 from time import monotonic
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
+from homeassistant.components.bluetooth import BluetoothChange
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import typing as ha_typing
@@ -173,12 +174,17 @@ async def test_runtime_reload_preserves_stale_cached_advertisement(
 
 
 @pytest.mark.parametrize(
-    "connectable_is_valid", [True, False], ids=["expired", "invalid"]
+    ("connectable_is_valid", "replay_on_registration"),
+    [
+        pytest.param(True, False, id="expired"),
+        pytest.param(False, False, id="invalid"),
+        pytest.param(True, True, id="registration-replay"),
+    ],
 )
 async def test_runtime_start_uses_fresh_nonconnectable_cache(
-    hass: HomeAssistant, connectable_is_valid: bool
+    hass: HomeAssistant, connectable_is_valid: bool, replay_on_registration: bool
 ) -> None:
-    """Startup should use the newest valid state and a connectable command device."""
+    """Apply the newest valid state once and keep a connectable command device."""
 
     profile = get_model_profile("B100")
     bootstrap = BootstrapData(
@@ -229,9 +235,20 @@ async def test_runtime_start_uses_fresh_nonconnectable_cache(
             }
         ),
     )
+    state_updated = Mock()
+    runtime.register_callback(state_updated)
+
+    def register_callback(_hass, callback, _matcher, _mode):
+        if replay_on_registration:
+            callback(nonconnectable_cache, BluetoothChange.ADVERTISEMENT)
+            state_updated.assert_called_once_with()
+        return Mock()
 
     with (
-        patch("homeassistant.components.bluetooth.async_register_callback"),
+        patch(
+            "homeassistant.components.bluetooth.async_register_callback",
+            side_effect=register_callback,
+        ),
         patch("homeassistant.components.bluetooth.async_track_unavailable"),
         patch(
             "homeassistant.components.bluetooth.async_last_service_info",
@@ -249,6 +266,7 @@ async def test_runtime_start_uses_fresh_nonconnectable_cache(
         await runtime.async_start()
         await runtime.async_stop()
 
+        state_updated.assert_called_once_with()
         assert runtime.state.available is True
         assert runtime.state.reachable is True
         assert runtime.state.last_source == "nonconnectable"
