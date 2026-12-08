@@ -242,21 +242,43 @@ class AirbnkLockRuntime:
             timedelta(seconds=AGE_UPDATE_INTERVAL_SECONDS),
         )
 
-        service_info = bluetooth.async_last_service_info(
+        connectable_info = bluetooth.async_last_service_info(
             self.hass,
             self.address,
             connectable=True,
-        ) or bluetooth.async_last_service_info(
+        )
+        any_info = bluetooth.async_last_service_info(
             self.hass,
             self.address,
             connectable=False,
         )
-        if service_info is not None:
+        # Keep a connectable fallback for commands when another scanner supplies state.
+        if (
+            self._last_known_ble_device is None
+            and connectable_info is not None
+            and connectable_info.connectable
+        ):
+            self._last_known_ble_device = connectable_info.device
+
+        cached_observations = sorted(
+            (info for info in (connectable_info, any_info) if info is not None),
+            key=lambda info: info.time,
+            reverse=True,
+        )
+        for service_info in cached_observations:
+            # Registration may already have replayed an equally recent observation.
+            last_advert = self.state.last_advert_monotonic
+            if last_advert is not None and last_advert >= service_info.time:
+                return
             self._async_handle_bluetooth_event(service_info, None)
+            if self.state.last_advert_monotonic == service_info.time:
+                return
+
+        if self.has_advertisement:
             return
 
         _LOGGER.info(
-            "No cached Airbnk advertisement yet for %s; keeping the lock "
+            "No usable cached Airbnk advertisement for %s; keeping the lock "
             "in unknown state until the first advert arrives",
             self.address,
         )

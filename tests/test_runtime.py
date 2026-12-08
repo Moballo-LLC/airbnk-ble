@@ -172,6 +172,92 @@ async def test_runtime_reload_preserves_stale_cached_advertisement(
         assert reloaded.state.lock_events == 1
 
 
+@pytest.mark.parametrize(
+    "connectable_is_valid", [True, False], ids=["expired", "invalid"]
+)
+async def test_runtime_start_uses_fresh_nonconnectable_cache(
+    hass: HomeAssistant, connectable_is_valid: bool
+) -> None:
+    """Startup should use the newest valid state and a connectable command device."""
+
+    profile = get_model_profile("B100")
+    bootstrap = BootstrapData(
+        lock_sn="B100LOCK00000001",
+        lock_model="B100",
+        profile=profile.key,
+        manufacturer_key=b"0123456789ABCDEF",
+        binding_key=b"FEDCBA9876543210",
+    )
+    entry = MockConfigEntry(
+        domain="airbnk_ble",
+        title="Front Gate",
+        data=build_entry_data(
+            mac_address="AA:BB:CC:DD:EE:FF",
+            bootstrap=bootstrap,
+            battery_profile=profile.default_battery_profile,
+        ),
+        options=build_entry_options(
+            name="Front Gate", lock_model="B100", unavailable_after=60
+        ),
+    )
+    runtime = AirbnkLockRuntime(hass, entry, bootstrap)
+    now = 100.0
+    command_device = object()
+    connectable_cache = SimpleNamespace(
+        time=now - runtime.unavailable_after - 1 if connectable_is_valid else now,
+        rssi=-60,
+        source="connectable",
+        connectable=True,
+        device=command_device,
+        advertisement=SimpleNamespace(
+            manufacturer_data={
+                MANUFACTURER_ID_AIRBNK: (
+                    build_advertisement_payload() if connectable_is_valid else b""
+                )
+            }
+        ),
+    )
+    nonconnectable_cache = SimpleNamespace(
+        time=now - 1,
+        rssi=-75,
+        source="nonconnectable",
+        connectable=False,
+        device=object(),
+        advertisement=SimpleNamespace(
+            manufacturer_data={
+                MANUFACTURER_ID_AIRBNK: build_advertisement_payload(lock_events=2)
+            }
+        ),
+    )
+
+    with (
+        patch("homeassistant.components.bluetooth.async_register_callback"),
+        patch("homeassistant.components.bluetooth.async_track_unavailable"),
+        patch(
+            "homeassistant.components.bluetooth.async_last_service_info",
+            side_effect=lambda _hass, _address, *, connectable: (
+                connectable_cache if connectable else nonconnectable_cache
+            ),
+        ),
+        patch(
+            "homeassistant.components.bluetooth.async_ble_device_from_address",
+            return_value=None,
+        ) as device_lookup,
+        patch("custom_components.airbnk_ble.device.time") as clock,
+    ):
+        clock.monotonic.return_value = now
+        await runtime.async_start()
+        await runtime.async_stop()
+
+        assert runtime.state.available is True
+        assert runtime.state.reachable is True
+        assert runtime.state.last_source == "nonconnectable"
+        assert runtime.state.last_advert_monotonic == nonconnectable_cache.time
+        assert runtime.state.lock_events == 2
+        assert runtime._ble_device_callback() is command_device  # noqa: SLF001
+        device_lookup.assert_called_once_with(hass, runtime.address, connectable=True)
+
+
 async def test_runtime_rejects_lock_when_remote_lock_is_disabled(
     hass: HomeAssistant,
 ) -> None:
