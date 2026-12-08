@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from time import monotonic
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 from homeassistant.core import HomeAssistant
@@ -421,13 +421,27 @@ async def test_runtime_probe_failure_marks_reachability_false(
     runtime = AirbnkLockRuntime(hass, entry, bootstrap)
     runtime.state.available = False
     runtime.state.reachable = True
-    runtime.state.last_contact_monotonic = 0.0
+    last_contact = 10.0
+    runtime.state.last_contact_monotonic = last_contact
 
-    with patch(
-        "pyairbnk.ble.establish_connection",
-        AsyncMock(side_effect=HomeAssistantError("probe failed")),
+    with (
+        patch("custom_components.airbnk_ble.device.time") as clock,
+        patch.object(runtime, "_current_connectable_ble_device"),
+        patch.object(
+            runtime._ble_client,
+            "async_probe_connectivity",
+            side_effect=HomeAssistantError("probe failed"),
+        ) as probe,
     ):
+        clock.monotonic.return_value = last_contact + runtime.unavailable_after
+        await runtime._async_probe_connectivity()  # noqa: SLF001
+        probe.assert_not_awaited()
+        assert runtime.state.reachable is True
+        assert runtime.state.last_probe_successful is None
+
+        clock.monotonic.return_value += 1
         await runtime._async_probe_connectivity()  # noqa: SLF001
 
+    probe.assert_awaited_once()
     assert runtime.state.reachable is False
     assert runtime.state.last_probe_successful is False
