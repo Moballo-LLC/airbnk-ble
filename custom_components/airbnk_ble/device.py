@@ -509,16 +509,18 @@ class AirbnkLockRuntime:
     ) -> None:
         """Apply a parsed advertisement to the runtime state."""
 
+        # Both startup and callback registration can replay cached packets.
+        observed_at = service_info.time
+        last_contact = self.state.last_contact_monotonic
+        if last_contact is not None and observed_at < last_contact:
+            return
+
         previous_state = self.state.lock_state
         previous_events = self.state.lock_events
         previous_flags = self.state.advert_state_flags
         previous_available = self.state.available
-        # Both startup and callback registration can replay cached packets.
-        observed_at = service_info.time
         self.state.last_advert_monotonic = observed_at
-        last_contact = self.state.last_contact_monotonic
-        if last_contact is None or observed_at > last_contact:
-            self.state.last_contact_monotonic = observed_at
+        self.state.last_contact_monotonic = observed_at
         self.state.available = not self._has_stale_contact()
         if self.state.available:
             self.state.reachable = True
