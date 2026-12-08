@@ -49,17 +49,24 @@ jobs:
           # The event can carry a test merge SHA from before the PR merged.
           # Require GitHub's current merged SHA to match the event SHA.
           if [ -n "$MERGE_SHA" ] &&
-            merged_sha="$(gh api "$PR_URL" --jq 'select(.merged == true) | .merge_commit_sha // empty')" &&
-            [ "$merged_sha" = "$MERGE_SHA" ] &&
-            run="$(gh api --method GET "$HACS_RUNS_URL" \
-              -f branch=main -f event=push -f head_sha="$MERGE_SHA" -f per_page=1 \
-              --jq '.workflow_runs[0]
-                | select(.status == "completed" and .event == "push" and .head_branch == "main")
-                | [.head_sha, .conclusion] | join(":")')" &&
-            [ "$run" = "$MERGE_SHA:success" ]; then
-            echo "deleted=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::HACS validation succeeded on main for merge commit $MERGE_SHA."
-            exit 0
+            merged_sha="$(timeout 10s gh api "$PR_URL" --jq 'select(.merged == true) | .merge_commit_sha // empty')" &&
+            [ "$merged_sha" = "$MERGE_SHA" ]; then
+            # Allow the main push run time to appear and finish after branch deletion.
+            for ((attempt = 1; attempt <= 13; attempt++)); do
+              if run="$(timeout 10s gh api --method GET "$HACS_RUNS_URL" \
+                -f branch=main -f event=push -f head_sha="$MERGE_SHA" -f per_page=1 \
+                --jq '.workflow_runs[0]
+                  | select(.status == "completed" and .event == "push" and .head_branch == "main")
+                  | [.head_sha, .conclusion] | join(":")')" &&
+                [ "$run" = "$MERGE_SHA:success" ]; then
+                echo "deleted=true" >> "$GITHUB_OUTPUT"
+                echo "::notice::HACS validation succeeded on main for merge commit $MERGE_SHA."
+                exit 0
+              fi
+              if [ "$attempt" -lt 13 ]; then
+                sleep 5
+              fi
+            done
           fi
           echo "::error::Missing PR branch and no successful main HACS run confirmed for the exact merge commit."
           exit 1
