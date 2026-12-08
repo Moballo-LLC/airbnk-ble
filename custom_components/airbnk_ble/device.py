@@ -509,13 +509,19 @@ class AirbnkLockRuntime:
     ) -> None:
         """Apply a parsed advertisement to the runtime state."""
 
-        now = time.monotonic()
         previous_state = self.state.lock_state
         previous_events = self.state.lock_events
         previous_flags = self.state.advert_state_flags
         previous_available = self.state.available
-        self.state.available = True
-        self.state.reachable = True
+        # Both startup and callback registration can replay cached packets.
+        observed_at = service_info.time
+        self.state.last_advert_monotonic = observed_at
+        last_contact = self.state.last_contact_monotonic
+        if last_contact is None or observed_at > last_contact:
+            self.state.last_contact_monotonic = observed_at
+        self.state.available = not self._has_stale_contact()
+        if self.state.available:
+            self.state.reachable = True
         self.state.lock_state = parsed.lock_state
         self.state.voltage = parsed.voltage
         self.state.battery_percent = calculate_battery_percentage(
@@ -535,12 +541,10 @@ class AirbnkLockRuntime:
         self.state.advert_battery_flags = parsed.battery_flags
         self.state.last_advert_payload_hex = payload_hex
         self.state.restored = False
-        self.state.last_advert_monotonic = now
-        self.state.last_contact_monotonic = now
         if getattr(service_info, "connectable", False):
             self._last_known_ble_device = service_info.device
         if (
-            not previous_available
+            previous_available != self.state.available
             or previous_state != parsed.lock_state
             or previous_events != parsed.lock_events
             or previous_flags != parsed.state_flags

@@ -18,23 +18,34 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - id: hacs
-        uses: hacs/action@main
-        # The HACS action looks the pull request head branch up through the
-        # GitHub API. If the pull request merges before this job runs, the
-        # branch is deleted and the action fails with "Not Found". The next
-        # step decides whether that failure stands.
-        continue-on-error: ${{ github.event_name == 'pull_request' }}
-        with:
-          category: integration
-      - name: Settle HACS failure for a merged pull request
-        if: github.event_name == 'pull_request' && steps.hacs.outcome == 'failure'
+      - name: Check pull request head branch
+        id: head
+        if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PR_URL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
           MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
           HACS_RUNS_URL: repos/${{ github.repository }}/actions/workflows/hacs.yml/runs
         run: |
+          branch=$(jq -rn --arg ref "$HEAD_REF" '$ref | @uri')
+          response=$(curl --silent --show-error --max-time 15 \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            --header "Accept: application/vnd.github+json" \
+            --write-out '\n%{http_code}' \
+            "$GITHUB_API_URL/repos/$HEAD_REPO/branches/$branch")
+          status=${response##*$'\n'}
+          if [ "$status" = 200 ]; then
+            exit 0
+          fi
+
+          if [ "$status" != 404 ] ||
+            ! jq -e '.message == "Branch not found"' <<< "${response%$'\n'*}" > /dev/null; then
+            echo "::error::Pull request head branch lookup failed (HTTP $status)."
+            exit 1
+          fi
+
           # The event can carry a test merge SHA from before the PR merged.
           # Require GitHub's current merged SHA to match the event SHA.
           if [ -n "$MERGE_SHA" ] &&
@@ -46,8 +57,13 @@ jobs:
                 | select(.status == "completed" and .event == "push" and .head_branch == "main")
                 | [.head_sha, .conclusion] | join(":")')" &&
             [ "$run" = "$MERGE_SHA:success" ]; then
+            echo "deleted=true" >> "$GITHUB_OUTPUT"
             echo "::notice::HACS validation succeeded on main for merge commit $MERGE_SHA."
             exit 0
           fi
-          echo "::error::HACS validation failed and no successful run for the exact merge commit was confirmed."
+          echo "::error::Missing PR branch and no successful main HACS run confirmed for the exact merge commit."
           exit 1
+      - uses: hacs/action@main
+        if: steps.head.outputs.deleted != 'true'
+        with:
+          category: integration
