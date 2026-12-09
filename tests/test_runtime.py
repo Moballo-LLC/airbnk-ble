@@ -109,6 +109,51 @@ async def test_runtime_applies_advertisement_and_status_updates(
     assert runtime.state.voltage == 3.0
 
 
+async def test_runtime_ignores_advertisement_older_than_status_response(
+    hass: HomeAssistant,
+) -> None:
+    """An older advertisement must leave the newer command result intact."""
+
+    profile = get_model_profile("B100")
+    bootstrap = BootstrapData(
+        lock_sn="B100LOCK00000001",
+        lock_model="B100",
+        profile=profile.key,
+        manufacturer_key=b"0123456789ABCDEF",
+        binding_key=b"FEDCBA9876543210",
+    )
+    entry = MockConfigEntry(
+        domain="airbnk_ble",
+        title="Front Gate",
+        data=build_entry_data(
+            mac_address="AA:BB:CC:DD:EE:FF",
+            bootstrap=bootstrap,
+            battery_profile=profile.default_battery_profile,
+        ),
+        options=build_entry_options(name="Front Gate", lock_model="B100"),
+    )
+    runtime = AirbnkLockRuntime(hass, entry, bootstrap)
+    status = parse_status_response(
+        build_status_payload(lock_events=2, raw_state_nibble=0)
+    )
+    cached = SimpleNamespace(
+        time=99.0,
+        rssi=-60,
+        advertisement=SimpleNamespace(
+            manufacturer_data={MANUFACTURER_ID_AIRBNK: build_advertisement_payload()}
+        ),
+    )
+
+    with patch("custom_components.airbnk_ble.device.time") as clock:
+        clock.monotonic.return_value = 100.0
+        runtime._apply_status_response(status)  # noqa: SLF001
+        clock.monotonic.return_value = 101.0
+        runtime._async_handle_bluetooth_event(cached, None)  # noqa: SLF001
+
+    assert runtime.state.lock_state == status.lock_state
+    assert runtime.state.lock_events == status.lock_events
+
+
 async def test_runtime_reload_preserves_stale_cached_advertisement(
     hass: HomeAssistant,
 ) -> None:
