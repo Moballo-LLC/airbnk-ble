@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
+from bleak.exc import BleakError
 from homeassistant.components.bluetooth import BluetoothChange
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -641,21 +642,20 @@ async def test_runtime_probe_failure_marks_reachability_false(
     with (
         patch("custom_components.airbnk_ble.device.time") as clock,
         patch.object(runtime, "_current_connectable_ble_device"),
-        patch.object(
-            runtime._ble_client,
-            "async_probe_connectivity",
-            side_effect=HomeAssistantError("probe failed"),
-        ) as probe,
+        patch(
+            "pyairbnk.ble.establish_connection",
+            side_effect=BleakError("connection failed"),
+        ) as connect,
     ):
         clock.monotonic.return_value = last_contact + runtime.unavailable_after
         await runtime._async_probe_connectivity()  # noqa: SLF001
-        probe.assert_not_awaited()
+        connect.assert_not_awaited()
         assert runtime.state.reachable is True
         assert runtime.state.last_probe_successful is None
 
         clock.monotonic.return_value += 1
         await runtime._async_probe_connectivity()  # noqa: SLF001
 
-    probe.assert_awaited_once()
+    connect.assert_awaited_once()
     assert runtime.state.reachable is False
     assert runtime.state.last_probe_successful is False

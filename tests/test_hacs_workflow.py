@@ -11,6 +11,7 @@ import yaml
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/hacs.yml"
 MERGE_SHA = "a" * 40
 OTHER_SHA = "b" * 40
+HEAD_SHA = "c" * 40
 
 
 @pytest.fixture
@@ -102,8 +103,11 @@ if [[ "$*" == "api $PR_URL --jq "* ]]; then
   response=$PR_RESPONSE
 elif [[ "$*" == "api --method GET $HACS_RUNS_URL -f branch=main -f event=push "\
 "-f head_sha=$MERGE_SHA -f per_page=1 --jq "* ]]; then
+  calls=$(( $(cat "$HACS_CALLS") + 1 ))
+  echo "$calls" > "$HACS_CALLS"
   [[ "$HACS_RESPONSE" != unavailable ]] || exit 1
   response=$HACS_RESPONSE
+  (( calls > HACS_PENDING_CALLS )) || response=$HACS_PENDING_RESPONSE
 else
   exit 2
 fi
@@ -116,14 +120,13 @@ exec jq -r "${!#}" <<< "$response"
         "HACS_RUNS_URL", "repos/example/example/actions/workflows/hacs.yml/runs"
     )
     monkeypatch.setenv("MERGE_SHA", MERGE_SHA)
+    monkeypatch.setenv("HEAD_SHA", HEAD_SHA)
+    monkeypatch.setenv("MAIN_RUN_ATTEMPTS", "3")
+    monkeypatch.setenv("MAIN_RUN_INTERVAL_SECONDS", "0")
+    calls = tmp_path / "hacs-calls"
+    monkeypatch.setenv("HACS_CALLS", str(calls))
 
-    def mock(
-        status="completed", conclusion="success", run_sha=MERGE_SHA, pr_sha=MERGE_SHA
-    ):
-        monkeypatch.setenv(
-            "PR_RESPONSE",
-            json.dumps({"merged": pr_sha is not None, "merge_commit_sha": pr_sha}),
-        )
+    def run_response(status, conclusion, run_sha):
         run = {
             "head_sha": run_sha,
             "head_branch": "main",
@@ -132,11 +135,37 @@ exec jq -r "${!#}" <<< "$response"
             "conclusion": conclusion,
         }
         if status == "unavailable":
-            response = "unavailable"
-        else:
-            runs = [] if status == "missing" else [run]
-            response = json.dumps({"workflow_runs": runs})
-        monkeypatch.setenv("HACS_RESPONSE", response)
+            return "unavailable"
+        runs = [] if status == "missing" else [run]
+        return json.dumps({"workflow_runs": runs})
+
+    def mock(
+        status="completed",
+        conclusion="success",
+        run_sha=MERGE_SHA,
+        pr_sha=MERGE_SHA,
+        pr_head=HEAD_SHA,
+        pending_calls=0,
+    ):
+        calls.write_text("0")
+        # The run query must use the pull request's final merge commit.
+        monkeypatch.setenv("MERGE_SHA", pr_sha or MERGE_SHA)
+        monkeypatch.setenv(
+            "PR_RESPONSE",
+            json.dumps(
+                {
+                    "merged": pr_sha is not None,
+                    "head": {"sha": pr_head},
+                    "merge_commit_sha": pr_sha,
+                }
+            ),
+        )
+        monkeypatch.setenv("HACS_RESPONSE", run_response(status, conclusion, run_sha))
+        monkeypatch.setenv("HACS_PENDING_CALLS", str(pending_calls))
+        monkeypatch.setenv(
+            "HACS_PENDING_RESPONSE", run_response("in_progress", None, MERGE_SHA)
+        )
+        return lambda: int(calls.read_text())
 
     return mock
 
@@ -154,7 +183,9 @@ exec jq -r "${!#}" <<< "$response"
         pytest.param("completed", "success", MERGE_SHA, MERGE_SHA, 0, id="success"),
         pytest.param("unavailable", None, MERGE_SHA, MERGE_SHA, 1, id="unavailable"),
         pytest.param("completed", "success", OTHER_SHA, MERGE_SHA, 1, id="wrong-run"),
-        pytest.param("completed", "success", MERGE_SHA, OTHER_SHA, 1, id="stale-event"),
+        pytest.param(
+            "completed", "success", OTHER_SHA, OTHER_SHA, 0, id="final-merge-sha"
+        ),
         pytest.param("completed", "success", MERGE_SHA, None, 1, id="unmerged"),
     ],
 )
@@ -200,3 +231,36 @@ def test_hacs_failure_requires_confirmed_branch_deletion(
     result, _ = run_step("confirm_main", status, message)
     assert result.returncode != 0
     assert "::notice::" not in result.stdout
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="workflow uses jq")
+def test_fallback_rejects_a_merged_pr_whose_head_moved(
+    monkeypatch, run_step, mock_main_run
+):
+    """An event for an older head cannot borrow a later head's main run."""
+    hacs_calls = mock_main_run(pr_head=OTHER_SHA)
+    monkeypatch.setenv("HEAD_DELETED", "true")
+    result, _ = run_step("confirm_main", None, "")
+    assert result.returncode == 1
+    assert "could not be confirmed" in result.stdout
+    assert hacs_calls() == 0
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="workflow uses jq")
+@pytest.mark.parametrize(
+    ("pending_calls", "conclusion", "expected", "expected_calls"),
+    [
+        pytest.param(2, "success", 0, 3, id="finishes-within-budget"),
+        pytest.param(3, "success", 1, 3, id="still-running-after-budget"),
+        pytest.param(0, "failure", 1, 1, id="completed-failure-is-final"),
+    ],
+)
+def test_fallback_waits_a_bounded_time_for_the_main_run(
+    monkeypatch, run_step, mock_main_run, pending_calls, conclusion, expected,
+    expected_calls,
+):
+    hacs_calls = mock_main_run(conclusion=conclusion, pending_calls=pending_calls)
+    monkeypatch.setenv("HEAD_DELETED", "true")
+    result, _ = run_step("confirm_main", None, "")
+    assert result.returncode == expected, result.stdout + result.stderr
+    assert hacs_calls() == expected_calls
