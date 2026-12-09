@@ -56,23 +56,30 @@ jobs:
         if: >-
           github.event_name == 'pull_request' &&
           (steps.head.outputs.deleted == 'true' || steps.hacs.outcome == 'failure')
+        timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_DELETED: ${{ steps.head.outputs.deleted }}
           PR_URL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
-          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           HACS_RUNS_URL: repos/${{ github.repository }}/actions/workflows/hacs.yml/runs
+          MAIN_RUN_ATTEMPTS: 13
+          MAIN_RUN_INTERVAL_SECONDS: 5
         run: |
-          # The event can carry a test merge SHA from before the PR merged.
-          # Require GitHub's current merged SHA to match the event SHA.
-          if [ -z "$MERGE_SHA" ] ||
-            ! merged_sha="$(gh api "$PR_URL" --jq 'select(.merged == true) | .merge_commit_sha // empty')" ||
-            [ "$merged_sha" != "$MERGE_SHA" ]; then
+          # The event's merge_commit_sha is a test merge from before the PR
+          # merged, and squash or rebase merges land a different commit. Require
+          # the merged PR's head to match this event, then use GitHub's final
+          # merge SHA for the main run lookup.
+          if [ -z "$HEAD_SHA" ] ||
+            ! merged_pr="$(gh api "$PR_URL" --jq 'select(.merged == true) | [.head.sha, .merge_commit_sha // ""] | join(":")')" ||
+            [ "${merged_pr%%:*}" != "$HEAD_SHA" ] ||
+            [ -z "${merged_pr#*:}" ]; then
             echo "::error::The pull request's merged commit could not be confirmed for this event."
             exit 1
           fi
+          merge_sha="${merged_pr#*:}"
 
           # The branch can disappear between the initial lookup and the HACS action.
           if [ "$HEAD_DELETED" != true ]; then
@@ -90,14 +97,24 @@ jobs:
             fi
           fi
 
-          if run="$(gh api --method GET "$HACS_RUNS_URL" \
-              -f branch=main -f event=push -f head_sha="$MERGE_SHA" -f per_page=1 \
-              --jq '.workflow_runs[0]
-                | select(.status == "completed" and .event == "push" and .head_branch == "main")
-                | [.head_sha, .conclusion] | join(":")')" &&
-            [ "$run" = "$MERGE_SHA:success" ]; then
-            echo "::notice::HACS validation succeeded on main for merge commit $MERGE_SHA."
-            exit 0
-          fi
+          # The main push run for the merge commit can still be queued or
+          # running when this check reaches the fallback; wait a bounded time.
+          for ((attempt = 1; attempt <= MAIN_RUN_ATTEMPTS; attempt++)); do
+            if run="$(gh api --method GET "$HACS_RUNS_URL" \
+                -f branch=main -f event=push -f head_sha="$merge_sha" -f per_page=1 \
+                --jq '.workflow_runs[0]
+                  | select(.status == "completed" and .event == "push" and .head_branch == "main")
+                  | [.head_sha, .conclusion] | join(":")')"; then
+              if [ "$run" = "$merge_sha:success" ]; then
+                echo "::notice::HACS validation succeeded on main for merge commit $merge_sha."
+                exit 0
+              fi
+              # A completed run that did not succeed is final.
+              [ -z "$run" ] || break
+            fi
+            if [ "$attempt" -lt "$MAIN_RUN_ATTEMPTS" ]; then
+              sleep "$MAIN_RUN_INTERVAL_SECONDS"
+            fi
+          done
           echo "::error::Missing PR branch and no successful main HACS run confirmed for the exact merge commit."
           exit 1
