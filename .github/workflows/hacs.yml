@@ -25,9 +25,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          PR_URL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
-          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
-          HACS_RUNS_URL: repos/${{ github.repository }}/actions/workflows/hacs.yml/runs
         run: |
           branch=$(jq -rn --arg ref "$HEAD_REF" '$ref | @uri')
           response=$(curl --silent --show-error --max-time 15 \
@@ -45,25 +42,62 @@ jobs:
             echo "::error::Pull request head branch lookup failed (HTTP $status)."
             exit 1
           fi
+          echo "deleted=true" >> "$GITHUB_OUTPUT"
 
+      - uses: hacs/action@main
+        id: hacs
+        if: steps.head.outputs.deleted != 'true'
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
+        with:
+          category: integration
+
+      - name: Confirm HACS validation on main for the merge commit
+        id: confirm_main
+        if: >-
+          github.event_name == 'pull_request' &&
+          (steps.head.outputs.deleted == 'true' || steps.hacs.outcome == 'failure')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_DELETED: ${{ steps.head.outputs.deleted }}
+          PR_URL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          HACS_RUNS_URL: repos/${{ github.repository }}/actions/workflows/hacs.yml/runs
+        run: |
           # The event can carry a test merge SHA from before the PR merged.
           # Require GitHub's current merged SHA to match the event SHA.
-          if [ -n "$MERGE_SHA" ] &&
-            merged_sha="$(gh api "$PR_URL" --jq 'select(.merged == true) | .merge_commit_sha // empty')" &&
-            [ "$merged_sha" = "$MERGE_SHA" ] &&
-            run="$(gh api --method GET "$HACS_RUNS_URL" \
+          if [ -z "$MERGE_SHA" ] ||
+            ! merged_sha="$(gh api "$PR_URL" --jq 'select(.merged == true) | .merge_commit_sha // empty')" ||
+            [ "$merged_sha" != "$MERGE_SHA" ]; then
+            echo "::error::The pull request's merged commit could not be confirmed for this event."
+            exit 1
+          fi
+
+          # The branch can disappear between the initial lookup and the HACS action.
+          if [ "$HEAD_DELETED" != true ]; then
+            branch=$(jq -rn --arg ref "$HEAD_REF" '$ref | @uri')
+            response=$(curl --silent --show-error --max-time 15 \
+              --header "Authorization: Bearer $GH_TOKEN" \
+              --header "Accept: application/vnd.github+json" \
+              --write-out '\n%{http_code}' \
+              "$GITHUB_API_URL/repos/$HEAD_REPO/branches/$branch")
+            status=${response##*$'\n'}
+            if [ "$status" != 404 ] ||
+              ! jq -e '.message == "Branch not found"' <<< "${response%$'\n'*}" > /dev/null; then
+              echo "::error::Pull request head branch deletion could not be confirmed (HTTP $status)."
+              exit 1
+            fi
+          fi
+
+          if run="$(gh api --method GET "$HACS_RUNS_URL" \
               -f branch=main -f event=push -f head_sha="$MERGE_SHA" -f per_page=1 \
               --jq '.workflow_runs[0]
                 | select(.status == "completed" and .event == "push" and .head_branch == "main")
                 | [.head_sha, .conclusion] | join(":")')" &&
             [ "$run" = "$MERGE_SHA:success" ]; then
-            echo "deleted=true" >> "$GITHUB_OUTPUT"
             echo "::notice::HACS validation succeeded on main for merge commit $MERGE_SHA."
             exit 0
           fi
           echo "::error::Missing PR branch and no successful main HACS run confirmed for the exact merge commit."
           exit 1
-      - uses: hacs/action@main
-        if: steps.head.outputs.deleted != 'true'
-        with:
-          category: integration
