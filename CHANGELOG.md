@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.2.5 - 2026-12-11
+
+- At startup, use the newest valid cached Bluetooth advertisement from any
+  scanner, and keep a connectable device for lock commands when another
+  scanner reports lock state.
+- Ignore advertisements older than the last one already applied, so a
+  replayed cached packet cannot roll back lock state or the event counter.
+- Make HACS CI wait for and confirm the exact merge commit run of a merged
+  pull request, and recheck branch deletion after a failed HACS action.
+
 ## 2.2.4 - 2026-12-07
 
 - Preserve the original observation time of cached Bluetooth advertisements.
