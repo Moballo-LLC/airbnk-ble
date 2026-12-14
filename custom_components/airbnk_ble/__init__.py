@@ -76,6 +76,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Trigger Bluetooth rediscovery when an entry is removed."""
 
+    hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
     bluetooth.async_rediscover_address(hass, str(entry.data[CONF_MAC_ADDRESS]))
 
 

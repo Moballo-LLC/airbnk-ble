@@ -1,4 +1,4 @@
-pyairbnk==1.2.1
+pyairbnk==1.2.2
 pytest
 pytest-asyncio
 pytest-cov

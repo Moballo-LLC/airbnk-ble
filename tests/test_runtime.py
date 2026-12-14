@@ -110,6 +110,45 @@ async def test_runtime_applies_advertisement_and_status_updates(
     assert runtime.state.voltage == 3.0
 
 
+async def test_existing_b100_uses_standard_decoding_for_every_state_byte(
+    hass: HomeAssistant,
+) -> None:
+    """An upgrade must leave B100 decoding and command defaults unchanged."""
+    bootstrap = BootstrapData(
+        lock_sn="B100LOCK00000001",
+        lock_model="B100",
+        profile="b100",
+        manufacturer_key=bytes(16),
+        binding_key=bytes(16),
+    )
+    entry = MockConfigEntry(
+        domain="airbnk_ble",
+        data=build_entry_data(
+            mac_address="AA:BB:CC:DD:EE:FF",
+            bootstrap=bootstrap,
+            battery_profile=get_model_profile("B100").default_battery_profile,
+        ),
+        options={},
+    )
+    runtime = AirbnkLockRuntime(hass, entry, bootstrap)
+    assert not runtime.use_advertisement_state_aliases
+    assert not runtime.supports_remote_lock and not runtime.reverse_commands
+    payload = bytearray(build_advertisement_payload())
+    for flags in range(256):
+        payload[-2] = flags
+        info = SimpleNamespace(
+            advertisement=SimpleNamespace(
+                manufacturer_data={MANUFACTURER_ID_AIRBNK: bytes(payload)}
+            ),
+        )
+        match = runtime._parse_matching_advertisement(info)
+        assert match is not None
+        bits = (flags >> 4) & 3
+        expected = 1 - bits if flags & 0x80 and bits in (0, 1) else bits
+        assert match[0].lock_state == expected
+        assert match[0].raw_state_bits == bits
+
+
 @pytest.mark.parametrize(
     "model,override,aliases",
     [
@@ -119,6 +158,7 @@ async def test_runtime_applies_advertisement_and_status_updates(
         ("B100", None, False),
         ("M532", None, False),
         ("Z999", None, False),
+        ("Z999", True, True),
     ],
 )
 async def test_fresh_advert_after_command_status(
@@ -222,6 +262,89 @@ async def test_runtime_ignores_advertisement_older_than_status_response(
 
     assert runtime.state.lock_state == status.lock_state
     assert runtime.state.lock_events == status.lock_events
+
+
+async def test_decoding_reload_rejects_pre_command_advertisement(
+    hass: HomeAssistant,
+) -> None:
+    """A settings reload must not replay a packet older than the command."""
+    bootstrap = BootstrapData(
+        lock_sn="M531LOCK00000001",
+        lock_model="M531",
+        profile="m531",
+        manufacturer_key=bytes(16),
+        binding_key=bytes(16),
+    )
+    entry = MockConfigEntry(
+        domain="airbnk_ble",
+        data=build_entry_data(
+            mac_address="AA:BB:CC:DD:EE:FF",
+            bootstrap=bootstrap,
+            battery_profile=get_model_profile("M531").default_battery_profile,
+        ),
+        options={"use_advertisement_state_aliases": False},
+    )
+    entry.add_to_hass(hass)
+    cached = SimpleNamespace(
+        time=monotonic() - 1,
+        rssi=-60,
+        source="local",
+        connectable=False,
+        advertisement=SimpleNamespace(
+            manufacturer_data={
+                MANUFACTURER_ID_AIRBNK: build_advertisement_payload(
+                    serial_fragment=bootstrap.lock_sn[:9], lock_events=4
+                )
+            }
+        ),
+    )
+    with (
+        patch("homeassistant.components.bluetooth.async_register_callback"),
+        patch("homeassistant.components.bluetooth.async_track_unavailable"),
+        patch(
+            "homeassistant.components.bluetooth.async_last_service_info",
+            return_value=cached,
+        ),
+    ):
+        runtime = AirbnkLockRuntime(hass, entry, bootstrap)
+        await runtime.async_start()
+        assert runtime.is_locked
+        runtime._apply_status_response(
+            parse_status_response(
+                build_status_payload(raw_state_nibble=5, lock_events=5)
+            )
+        )
+        assert runtime.is_locked is False
+        await runtime.async_stop()
+        hass.config_entries.async_update_entry(
+            entry, options={"use_advertisement_state_aliases": True}
+        )
+        reloaded = AirbnkLockRuntime(hass, entry, bootstrap)
+        await reloaded.async_start()
+        try:
+            assert reloaded.is_locked is False
+            assert reloaded.state.lock_events == 5
+            assert (
+                reloaded.state.last_contact_monotonic
+                == runtime.state.last_contact_monotonic
+            )
+            cached.time = monotonic()
+            fresh = bytearray(
+                build_advertisement_payload(
+                    serial_fragment=bootstrap.lock_sn[:9], lock_events=6
+                )
+            )
+            fresh[-2] = 0x42
+            cached.advertisement.manufacturer_data[MANUFACTURER_ID_AIRBNK] = bytes(
+                fresh
+            )
+            reloaded._async_handle_bluetooth_event(
+                cached, BluetoothChange.ADVERTISEMENT
+            )
+            assert reloaded.is_locked
+            assert reloaded.state.lock_events == 6
+        finally:
+            await reloaded.async_stop()
 
 
 async def test_runtime_reload_preserves_stale_cached_advertisement(
@@ -456,15 +579,32 @@ async def test_runtime_start_rejects_mismatched_cached_probe_device(
         probe.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "model,options",
+    [
+        ("B100", {"supports_remote_lock": False}),
+        ("M531", {}),
+        (
+            "M531",
+            {"supports_remote_lock": False, "use_advertisement_state_aliases": True},
+        ),
+        (
+            "M531",
+            {"supports_remote_lock": False, "use_advertisement_state_aliases": False},
+        ),
+    ],
+)
 async def test_runtime_rejects_lock_when_remote_lock_is_disabled(
     hass: HomeAssistant,
+    model: str,
+    options: dict,
 ) -> None:
     """Unlock-only profiles should reject lock commands with a setup hint."""
 
-    profile = get_model_profile("B100")
+    profile = get_model_profile(model)
     bootstrap = BootstrapData(
-        lock_sn="B100LOCK00000001",
-        lock_model="B100",
+        lock_sn=f"{model}LOCK00000001",
+        lock_model=model,
         profile=profile.key,
         manufacturer_key=b"0123456789ABCDEF",
         binding_key=b"FEDCBA9876543210",
@@ -482,20 +622,17 @@ async def test_runtime_rejects_lock_when_remote_lock_is_disabled(
                 {"voltage": 2.9, "percent": 100.0},
             ],
         ),
-        options=build_entry_options(
-            name="Front Gate",
-            lock_model="B100",
-            supports_remote_lock=False,
-        ),
+        options=options,
     )
     runtime = AirbnkLockRuntime(hass, entry, bootstrap)
     runtime.state.lock_events = 5
 
-    with pytest.raises(
-        HomeAssistantError,
-        match="Enable Lock command",
+    with (
+        patch.object(runtime, "_async_send_operation_once") as send,
+        pytest.raises(HomeAssistantError, match="Enable Lock command"),
     ):
         await runtime.async_lock()
+    send.assert_not_awaited()
 
     assert runtime.state.last_requested_operation == OPERATION_LOCK
     assert runtime.state.last_wire_operation is None

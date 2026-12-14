@@ -28,7 +28,7 @@ from .airbnk import (
     calculate_battery_percentage,
     extract_manufacturer_payload,
     normalize_battery_profile,
-    parse_lock_advertisement,
+    parse_advertisement_data,
     validate_entry_options,
 )
 from .const import (
@@ -228,6 +228,14 @@ class AirbnkLockRuntime:
     async def async_start(self) -> None:
         """Start runtime subscriptions."""
 
+        # Registering the callback can synchronously replay older packets.
+        # Restore the command timestamp first so the normal age check applies.
+        saved = self.hass.data.get(DOMAIN, {}).pop(self.entry.entry_id, None)
+        if saved is not None and saved[0] == self.lock_sn:
+            self.state = saved[1]
+            self.state.available = not self._has_stale_contact()
+            self.state.reachable = self.state.available
+
         self._unsub_ble_callback = bluetooth.async_register_callback(
             self.hass,
             self._async_handle_bluetooth_event,
@@ -279,7 +287,7 @@ class AirbnkLockRuntime:
             if self.state.last_advert_monotonic == service_info.time:
                 return
 
-        if self.has_advertisement:
+        if self.state.last_contact_monotonic is not None:
             return
 
         _LOGGER.info(
@@ -291,6 +299,18 @@ class AirbnkLockRuntime:
     async def async_stop(self) -> None:
         """Remove subscriptions and let an active probe finish disconnecting."""
 
+        # Keep only a newer command result across same-entry reloads. An
+        # advertisement must instead be decoded again with the new options.
+        if self.state.last_source == "status_response":
+            self.hass.data.setdefault(DOMAIN, {})[self.entry.entry_id] = (
+                self.lock_sn,
+                AirbnkLockState(
+                    lock_state=self.state.lock_state,
+                    lock_events=self.state.lock_events,
+                    last_contact_monotonic=self.state.last_contact_monotonic,
+                    last_source="status_response",
+                ),
+            )
         if self._unsub_ble_callback is not None:
             self._unsub_ble_callback()
             self._unsub_ble_callback = None
@@ -363,9 +383,9 @@ class AirbnkLockRuntime:
             return None
 
         try:
-            parsed = parse_lock_advertisement(
+            parsed = parse_advertisement_data(
                 manufacturer_payload,
-                use_aliases=self.use_advertisement_state_aliases,
+                use_advertisement_state_aliases=self.use_advertisement_state_aliases,
                 expected_lock_sn=self.lock_sn,
             )
         except AirbnkProtocolError as err:

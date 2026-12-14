@@ -186,9 +186,11 @@ async def test_async_remove_entry_triggers_bluetooth_rediscovery(
         data={"mac_address": "AA:BB:CC:DD:EE:FF"},
     )
 
+    hass.data[DOMAIN] = {entry.entry_id: object(), "other": object()}
     with patch(
         "custom_components.airbnk_ble.bluetooth.async_rediscover_address"
     ) as async_rediscover_address:
         await async_remove_entry(hass, entry)
 
+    assert set(hass.data[DOMAIN]) == {"other"}
     async_rediscover_address.assert_called_once_with(hass, "AA:BB:CC:DD:EE:FF")

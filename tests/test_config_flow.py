@@ -132,6 +132,88 @@ async def test_manual_flow_creates_entry_without_raw_bootstrap_secrets(
     assert result["options"]["expose_cover"] is False
 
 
+@pytest.mark.parametrize("model,override", [("M531", False), ("M530", True)])
+async def test_setup_preserves_per_lock_decoding_override(
+    hass: HomeAssistant, model: str, override: bool
+) -> None:
+    """Setup must persist either choice separately from motor direction."""
+    fixture = build_bootstrap_fixture(lock_model=model, lock_sn=f"{model}LOCK00000001")
+    flow = hass.config_entries.flow
+    result = await flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await flow.async_configure(result["flow_id"], {"next_step_id": "manual"})
+    result = await flow.async_configure(
+        result["flow_id"],
+        {key: fixture[key] for key in ("lock_sn", "new_sninfo", "app_key")},
+    )
+    assert result["step_id"] == "confirm_lock"
+    result = await flow.async_configure(
+        result["flow_id"],
+        {
+            "name": "Test lock",
+            "mac_address": "AA:BB:CC:DD:EE:FF",
+            "use_advertisement_state_aliases": override,
+        },
+    )
+    assert result["type"] == "create_entry"
+    await hass.async_block_till_done()
+    entry = result["result"]
+    assert "use_advertisement_state_aliases" not in entry.data
+    assert entry.options["use_advertisement_state_aliases"] is override
+    assert entry.runtime_data.use_advertisement_state_aliases is override
+    assert entry.runtime_data.reverse_commands is False
+    assert entry.runtime_data.supports_remote_lock is (model == "M531")
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize("override", [None, False, True])
+async def test_refresh_preserves_decoding_preference_and_permissions(
+    hass: HomeAssistant, override: bool | None
+) -> None:
+    """Refreshing keys should not turn a model default into a saved override."""
+    fixture = build_bootstrap_fixture(lock_model="M531", lock_sn="M531LOCK00000001")
+    key = "use_advertisement_state_aliases"
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=fixture["lock_sn"],
+        data={
+            "lock_sn": fixture["lock_sn"],
+            "lock_model": "M531",
+            "mac_address": "AA:BB:CC:DD:EE:FF",
+            "battery_profile": [
+                {"voltage": 2.3, "percent": 0.0},
+                {"voltage": 2.9, "percent": 100.0},
+            ],
+        },
+        options={} if override is None else {key: override},
+    )
+    entry.add_to_hass(hass)
+    flow = hass.config_entries.flow
+    result = await flow.async_init(
+        DOMAIN,
+        context={
+            "source": config_entries.SOURCE_RECONFIGURE,
+            "entry_id": entry.entry_id,
+        },
+    )
+    for step in ("refresh_bootstrap", "manual_refresh"):
+        result = await flow.async_configure(result["flow_id"], {"next_step_id": step})
+    with patch.object(hass.config_entries, "async_reload", return_value=True):
+        result = await flow.async_configure(
+            result["flow_id"],
+            {field: fixture[field] for field in ("new_sninfo", "app_key")},
+        )
+        await hass.async_block_till_done()
+    assert result["type"] == "abort"
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.options["supports_remote_lock"] is False
+    if override is None:
+        assert key not in entry.options
+    else:
+        assert entry.options[key] is override
+
+
 async def test_cloud_flow_prefers_matching_discovered_lock(
     hass: HomeAssistant,
 ) -> None:

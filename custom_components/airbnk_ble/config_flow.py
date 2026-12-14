@@ -27,6 +27,7 @@ from .airbnk import (
     build_entry_data,
     build_entry_options,
     decrypt_bootstrap,
+    entry_options_for_storage,
     extract_manufacturer_payload,
     model_profile_capability_default,
     normalize_mac_address,
@@ -636,7 +637,7 @@ class AirbnkBleConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if self._prepared_bootstrap is None or self._prepared_battery_profile is None:
             return self.async_abort(reason="cannot_connect")
 
-        current_options = validate_entry_options(
+        current_options = entry_options_for_storage(
             entry.options,
             lock_model=self._prepared_bootstrap.lock_model,
             legacy_data=entry.data,

@@ -15,7 +15,6 @@ from custom_components.airbnk_ble.airbnk import (
     migrate_legacy_entry,
     migrate_legacy_entry_data,
     parse_advertisement_data,
-    parse_lock_advertisement,
     parse_status_response,
     validate_entry,
     validate_entry_data,
@@ -123,6 +122,7 @@ def test_legacy_entry_data_migrates_without_changing_b100_curve() -> None:
     assert normalized == migrated
     assert normalized_data == migrated_data
     assert normalized_options == migrated_options
+    assert "use_advertisement_state_aliases" not in migrated_options
     assert "app_key" not in normalized
     assert "new_sninfo" not in normalized
     assert normalized["battery_profile"] == [
@@ -210,21 +210,6 @@ def test_m531_defaults_and_existing_permissions() -> None:
     assert existing["supports_remote_lock"] and not existing["supports_remote_unlock"]
     assert not existing["use_advertisement_state_aliases"]
     assert existing["reverse_commands"]
-
-
-def test_b100_decoding_unchanged_for_every_state_byte() -> None:
-    options = validate_entry_options({}, lock_model="B100", legacy_data={})
-    assert not options["use_advertisement_state_aliases"]
-    assert not options["supports_remote_lock"] and not options["reverse_commands"]
-    payload = bytearray(build_advertisement_payload())
-    for flags in range(256):
-        payload[-2] = flags
-        parsed = parse_lock_advertisement(
-            bytes(payload),
-            expected_lock_sn="B100LOCK00000001",
-            use_aliases=options["use_advertisement_state_aliases"],
-        )
-        assert parsed == parse_advertisement_data(bytes(payload))
 
 
 def test_entry_options_use_matching_profile_capability_defaults() -> None:

@@ -3,7 +3,13 @@
 ## Unreleased
 
 - Fix reversed M531 Bluetooth state updates after successful commands. A
-  per-lock decoding option defaults to off for all other models.
+  per-lock option, **Use alternate Bluetooth state decoding**, is available
+  for every model. It applies automatically to existing M531 entries without
+  a saved preference and defaults to off for other profiles. Turn it off in
+  **Configure** to restore the previous decoding.
+- Keep an older cached Bluetooth update from overwriting a newer command
+  result when settings reload.
+- Use the advertisement parser and model defaults from `pyairbnk==1.2.2`.
 - Enable the Lock command for new M531 setups. Keep existing command settings.
 
 ## 2.2.5 - 2026-12-11
