@@ -27,6 +27,7 @@ from .airbnk import (
     build_entry_data,
     build_entry_options,
     decrypt_bootstrap,
+    entry_options_for_storage,
     extract_manufacturer_payload,
     model_profile_capability_default,
     normalize_mac_address,
@@ -58,6 +59,7 @@ from .const import (
     CONF_SUPPORTS_REMOTE_LOCK,
     CONF_SUPPORTS_REMOTE_UNLOCK,
     CONF_UNAVAILABLE_AFTER,
+    CONF_USE_ADVERTISEMENT_STATE_ALIASES,
     DEFAULT_COMMAND_TIMEOUT,
     DEFAULT_CONNECTIVITY_PROBE_INTERVAL,
     DEFAULT_EXPOSE_COVER,
@@ -361,6 +363,9 @@ class AirbnkBleConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         lock_model=self._prepared_bootstrap.lock_model,
                         lock_icon=str(user_input.get(CONF_LOCK_ICON, "")).strip(),
                         reverse_commands=bool(user_input[CONF_REVERSE_COMMANDS]),
+                        use_advertisement_state_aliases=user_input.get(
+                            CONF_USE_ADVERTISEMENT_STATE_ALIASES
+                        ),
                         supports_remote_lock=bool(
                             user_input[CONF_SUPPORTS_REMOTE_LOCK]
                         ),
@@ -632,7 +637,7 @@ class AirbnkBleConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if self._prepared_bootstrap is None or self._prepared_battery_profile is None:
             return self.async_abort(reason="cannot_connect")
 
-        current_options = validate_entry_options(
+        current_options = entry_options_for_storage(
             entry.options,
             lock_model=self._prepared_bootstrap.lock_model,
             legacy_data=entry.data,
@@ -723,6 +728,9 @@ class AirbnkBleOptionsFlow(config_entries.OptionsFlowWithReload):
                     lock_model=str(self.config_entry.data[CONF_LOCK_MODEL]),
                     lock_icon=str(user_input.get(CONF_LOCK_ICON, "")).strip(),
                     reverse_commands=bool(user_input[CONF_REVERSE_COMMANDS]),
+                    use_advertisement_state_aliases=user_input.get(
+                        CONF_USE_ADVERTISEMENT_STATE_ALIASES
+                    ),
                     supports_remote_lock=bool(user_input[CONF_SUPPORTS_REMOTE_LOCK]),
                     supports_remote_unlock=bool(
                         user_input.get(
@@ -776,6 +784,10 @@ class AirbnkBleOptionsFlow(config_entries.OptionsFlowWithReload):
                 vol.Optional(
                     CONF_REVERSE_COMMANDS,
                     default=values[CONF_REVERSE_COMMANDS],
+                ): bool,
+                vol.Optional(
+                    CONF_USE_ADVERTISEMENT_STATE_ALIASES,
+                    default=values[CONF_USE_ADVERTISEMENT_STATE_ALIASES],
                 ): bool,
                 vol.Optional(
                     CONF_SUPPORTS_REMOTE_LOCK,
@@ -875,6 +887,15 @@ def _confirm_lock_schema(
             vol.Optional(
                 CONF_REVERSE_COMMANDS,
                 default=user_input.get(CONF_REVERSE_COMMANDS, DEFAULT_REVERSE_COMMANDS),
+            ): bool,
+            vol.Optional(
+                CONF_USE_ADVERTISEMENT_STATE_ALIASES,
+                default=user_input.get(
+                    CONF_USE_ADVERTISEMENT_STATE_ALIASES,
+                    model_profile_capability_default(
+                        model_profile, CONF_USE_ADVERTISEMENT_STATE_ALIASES, False
+                    ),
+                ),
             ): bool,
             vol.Optional(
                 CONF_SUPPORTS_REMOTE_LOCK,

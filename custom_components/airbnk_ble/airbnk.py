@@ -51,6 +51,7 @@ from .const import (
     CONF_SUPPORTS_REMOTE_LOCK,
     CONF_SUPPORTS_REMOTE_UNLOCK,
     CONF_UNAVAILABLE_AFTER,
+    CONF_USE_ADVERTISEMENT_STATE_ALIASES,
     CONF_VOLTAGE_THRESHOLDS,
     DEFAULT_COMMAND_TIMEOUT,
     DEFAULT_CONNECTIVITY_PROBE_INTERVAL,
@@ -63,7 +64,7 @@ from .const import (
     DEFAULT_SUPPORTS_REMOTE_UNLOCK,
     DEFAULT_UNAVAILABLE_AFTER,
 )
-from .profiles import get_model_profile
+from .profiles import LEGACY_REMOTE_LOCK_DEFAULTS, get_model_profile
 
 _MDI_ICON_CHARACTERS = frozenset(string.ascii_lowercase + string.digits + "-")
 
@@ -136,18 +137,12 @@ def validate_entry_options(
             return legacy_data[key]
         return default
 
-    supports_remote_lock_value: bool | None
-    if CONF_SUPPORTS_REMOTE_LOCK in options:
-        supports_remote_lock_value = options[CONF_SUPPORTS_REMOTE_LOCK]
-    elif legacy_data is not None and CONF_SUPPORTS_REMOTE_LOCK in legacy_data:
-        supports_remote_lock_value = legacy_data[CONF_SUPPORTS_REMOTE_LOCK]
-    else:
-        supports_remote_lock_value = model_profile_capability_default(
-            model_profile,
-            CONF_SUPPORTS_REMOTE_LOCK,
-            DEFAULT_SUPPORTS_REMOTE_LOCK,
-        )
-
+    lock_default = model_profile_capability_default(
+        model_profile, CONF_SUPPORTS_REMOTE_LOCK, DEFAULT_SUPPORTS_REMOTE_LOCK
+    )
+    if legacy_data is not None:
+        lock_default = LEGACY_REMOTE_LOCK_DEFAULTS.get(model_profile.key, lock_default)
+    supports_remote_lock_value = _value(CONF_SUPPORTS_REMOTE_LOCK, lock_default)
     supports_remote_unlock_value = _value(
         CONF_SUPPORTS_REMOTE_UNLOCK,
         model_profile_capability_default(
@@ -173,6 +168,14 @@ def validate_entry_options(
         CONF_LOCK_ICON: normalize_lock_icon(_value(CONF_LOCK_ICON, DEFAULT_LOCK_ICON)),
         CONF_REVERSE_COMMANDS: bool(
             _value(CONF_REVERSE_COMMANDS, DEFAULT_REVERSE_COMMANDS)
+        ),
+        CONF_USE_ADVERTISEMENT_STATE_ALIASES: bool(
+            _value(
+                CONF_USE_ADVERTISEMENT_STATE_ALIASES,
+                model_profile_capability_default(
+                    model_profile, CONF_USE_ADVERTISEMENT_STATE_ALIASES, False
+                ),
+            )
         ),
         CONF_SUPPORTS_REMOTE_LOCK: bool(supports_remote_lock_value),
         CONF_SUPPORTS_REMOTE_UNLOCK: bool(supports_remote_unlock_value),
@@ -201,6 +204,7 @@ def build_entry_options(
     lock_model: str,
     lock_icon: str | None = DEFAULT_LOCK_ICON,
     reverse_commands: bool = DEFAULT_REVERSE_COMMANDS,
+    use_advertisement_state_aliases: bool | None = None,
     supports_remote_lock: bool | None = None,
     supports_remote_unlock: bool | None = None,
     expose_cover: bool = DEFAULT_EXPOSE_COVER,
@@ -221,11 +225,30 @@ def build_entry_options(
         CONF_CONNECTIVITY_PROBE_INTERVAL: int(connectivity_probe_interval),
         CONF_UNAVAILABLE_AFTER: int(unavailable_after),
     }
+    if use_advertisement_state_aliases is not None:
+        raw_options[CONF_USE_ADVERTISEMENT_STATE_ALIASES] = bool(
+            use_advertisement_state_aliases
+        )
     if supports_remote_lock is not None:
         raw_options[CONF_SUPPORTS_REMOTE_LOCK] = bool(supports_remote_lock)
     if supports_remote_unlock is not None:
         raw_options[CONF_SUPPORTS_REMOTE_UNLOCK] = bool(supports_remote_unlock)
     return validate_entry_options(raw_options, lock_model=lock_model)
+
+
+def entry_options_for_storage(
+    options: Mapping[str, Any], *, lock_model: str, legacy_data: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Normalize an existing entry without saving an implicit decoding choice."""
+    normalized = validate_entry_options(
+        options, lock_model=lock_model, legacy_data=legacy_data
+    )
+    if (
+        CONF_USE_ADVERTISEMENT_STATE_ALIASES not in options
+        and CONF_USE_ADVERTISEMENT_STATE_ALIASES not in legacy_data
+    ):
+        normalized.pop(CONF_USE_ADVERTISEMENT_STATE_ALIASES)
+    return normalized
 
 
 def migrate_legacy_entry(
@@ -249,7 +272,7 @@ def migrate_legacy_entry(
         battery_profile=battery_profile,
         hardware_version=str(data.get(CONF_HARDWARE_VERSION, "")).strip(),
     )
-    migrated_options = validate_entry_options(
+    migrated_options = entry_options_for_storage(
         options,
         lock_model=bootstrap.lock_model,
         legacy_data=data,
@@ -321,7 +344,7 @@ def validate_entry(
             f"lock model '{lock_model}'"
         )
 
-    normalized_options = validate_entry_options(
+    normalized_options = entry_options_for_storage(
         options,
         lock_model=lock_model,
         legacy_data=data,

@@ -36,6 +36,9 @@ async def test_diagnostics_redact_sensitive_fields(
     runtime.bootstrap.profile = "b100"
     runtime.state.available = True
     runtime.state.reachable = True
+    runtime.use_advertisement_state_aliases = False
+    runtime.supports_remote_lock = False
+    runtime.supports_remote_unlock = True
     runtime.state.lock_state = 1
     runtime.state.battery_percent = 80.0
     runtime.state.voltage = 2.8
@@ -54,6 +57,9 @@ async def test_diagnostics_redact_sensitive_fields(
     assert diagnostics["entry"]["binding_key"] == "**REDACTED**"
     assert diagnostics["entry"]["manufacturer_key"] == "**REDACTED**"
     assert diagnostics["runtime"]["has_error"]
+    assert diagnostics["runtime"]["use_advertisement_state_aliases"] is False
+    assert diagnostics["runtime"]["supports_remote_lock"] is False
+    assert diagnostics["runtime"]["supports_remote_unlock"] is True
     assert "fixture-address" not in str(diagnostics)
     assert diagnostics["options"]["name"] == "**REDACTED**"
 

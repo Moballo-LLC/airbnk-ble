@@ -184,15 +184,17 @@ After setup finishes:
 
 1. Open the new lock entity in Home Assistant.
 2. Try `Unlock`.
-3. Try `Lock`.
+3. Try `Lock` if your lock supports it and the command is enabled.
 4. If your lock exposes latch-release behavior, try `Open`.
 
-If commands are slow, fail, or the state does not update reliably, the problem is usually BLE coverage or interference rather than the setup flow.
+For slow commands or missed updates, check Bluetooth coverage and interference.
+If the displayed state changes twice after a single command, see
+[When the displayed state flips back](#when-the-displayed-state-flips-back).
 
 ### Locking and Cover Options
 
-Some Airbnk models default to unlock/open-only until their locking behavior is
-validated. If Home Assistant says the Lock command is turned off, open the
+Some models, including B100, default to unlock/open-only. If Home Assistant
+says the Lock command is turned off, open the
 configured `Airbnk BLE` entry under `Settings -> Devices & Services`, choose
 `Configure`, and turn on `Enable Lock command` if your hardware supports
 Bluetooth locking and pressing `Lock` should lock it.
@@ -201,7 +203,35 @@ The same options screen also includes:
 
 - `Enable Unlock/Open command`: leave this on if pressing `Unlock` or `Open` should unlock or release the latch.
 - `Add a Cover entity for Open/Close`: adds a `cover` entity for dashboards or automations that expect open/close controls. Cover `Open` uses the Unlock/Open command. Cover `Close` uses the Lock command, so `Enable Lock command` must also be on.
-- `Swap lock and unlock commands`: use this only if your specific hardware acts reversed.
+- `Swap lock and unlock commands`: use this only if the lock physically moves in the wrong direction.
+
+### When the displayed state flips back
+
+If the lock moves correctly and Home Assistant briefly shows the right state,
+then switches back after the next Bluetooth update, the lock may use a
+different format for its Bluetooth advertisements. For example, the bolt
+stays locked while Home Assistant changes from **Locked** to **Unlocked**.
+
+1. Open **Settings → Devices & services → Airbnk BLE** and choose **Configure**
+   on the entry for the affected lock.
+2. Toggle **Use alternate Bluetooth state decoding** and save. Leave
+   **Swap lock and unlock commands** alone if the lock moves correctly.
+3. With the door open, check both the locked and unlocked positions. Wait for
+   a fresh Bluetooth update each time and compare the display with the bolt
+   before relying on automations. Restore the previous setting if it worked
+   better.
+
+The setting is available for every model and affects only that entry. When
+enabled, it reads Bluetooth advertisement state code `4` as locked and `5` as
+unlocked. Other codes, command responses and motor direction are unchanged.
+It defaults to on for the M531 profile and off for other profiles, including
+B100. You can override the default during setup or later in **Configure**.
+
+**Upgrading an existing M531?** If you haven’t saved a decoding preference,
+the new decoding takes effect automatically. Turn it off in **Configure** to
+restore the previous behavior. Existing entries keep their command permissions.
+New M531 entries enable both commands by default. If **Lock** is disabled, enable it separately only
+if your hardware supports Bluetooth locking.
 
 ## Features
 

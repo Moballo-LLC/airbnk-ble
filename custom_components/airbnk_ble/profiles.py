@@ -1,4 +1,4 @@
-"""Compatibility re-exports for supported Airbnk model profiles."""
+"""Airbnk model profiles and compatibility defaults for existing entries."""
 
 from __future__ import annotations
 
@@ -12,7 +12,12 @@ from pyairbnk import (
     get_model_profile,
 )
 
+# Profiles whose Lock permission changed after pyairbnk 1.2.1. Existing
+# entries without a saved choice must retain their original permissions.
+LEGACY_REMOTE_LOCK_DEFAULTS = {"m531": False}
+
 __all__ = [
+    "LEGACY_REMOTE_LOCK_DEFAULTS",
     "BatteryBreakpoint",
     "MODEL_PROFILE_BY_KEY",
     "MODEL_PROFILE_BY_MODEL",

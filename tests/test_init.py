@@ -127,6 +127,7 @@ async def test_async_setup_entry_removes_retired_debug_entities(
             "async_forward_entry_setups",
             AsyncMock(return_value=None),
         ),
+        patch.object(hass.config_entries, "async_update_entry") as update_entry,
         patch("custom_components.airbnk_ble.er.async_get", return_value=registry),
         patch(
             "custom_components.airbnk_ble.er.async_entries_for_config_entry",
@@ -148,6 +149,7 @@ async def test_async_setup_entry_removes_retired_debug_entities(
     ):
         assert await async_setup_entry(hass, entry) is True
 
+    update_entry.assert_not_called()
     registry.async_remove.assert_has_calls(
         [
             call("sensor.front_gate_advert_state_bits"),
@@ -184,9 +186,11 @@ async def test_async_remove_entry_triggers_bluetooth_rediscovery(
         data={"mac_address": "AA:BB:CC:DD:EE:FF"},
     )
 
+    hass.data[DOMAIN] = {entry.entry_id: object(), "other": object()}
     with patch(
         "custom_components.airbnk_ble.bluetooth.async_rediscover_address"
     ) as async_rediscover_address:
         await async_remove_entry(hass, entry)
 
+    assert set(hass.data[DOMAIN]) == {"other"}
     async_rediscover_address.assert_called_once_with(hass, "AA:BB:CC:DD:EE:FF")
