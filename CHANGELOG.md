@@ -8,7 +8,8 @@
   a saved preference and defaults to off for other profiles. Turn it off in
   **Configure** to restore the previous decoding.
 - Keep an older cached Bluetooth update from overwriting a newer command
-  result when settings reload.
+  result when settings reload. Preserve the battery voltage, percentage and
+  low-battery indicator while waiting for a fresh advertisement.
 - Use the advertisement parser and model defaults from `pyairbnk==1.2.2`.
 - Enable the Lock command for new M531 setups. Keep existing command settings.
 
