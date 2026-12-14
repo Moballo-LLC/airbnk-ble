@@ -233,6 +233,11 @@ class AirbnkLockRuntime:
         saved = self.hass.data.get(DOMAIN, {}).pop(self.entry.entry_id, None)
         if saved is not None and saved[0] == self.lock_sn:
             self.state = saved[1]
+            # A bootstrap refresh may have changed the battery profile.
+            if self.state.voltage is not None:
+                self.state.battery_percent = calculate_battery_percentage(
+                    self.state.voltage, self.battery_profile
+                )
             self.state.available = not self._has_stale_contact()
             self.state.reachable = self.state.available
 
@@ -299,14 +304,16 @@ class AirbnkLockRuntime:
     async def async_stop(self) -> None:
         """Remove subscriptions and let an active probe finish disconnecting."""
 
-        # Keep only a newer command result across same-entry reloads. An
-        # advertisement must instead be decoded again with the new options.
+        # Retain the command voltage and the last advertised low-battery
+        # flag. Older packets cannot supply them after the timestamp check.
         if self.state.last_source == "status_response":
             self.hass.data.setdefault(DOMAIN, {})[self.entry.entry_id] = (
                 self.lock_sn,
                 AirbnkLockState(
                     lock_state=self.state.lock_state,
                     lock_events=self.state.lock_events,
+                    voltage=self.state.voltage,
+                    is_low_battery=self.state.is_low_battery,
                     last_contact_monotonic=self.state.last_contact_monotonic,
                     last_source="status_response",
                 ),

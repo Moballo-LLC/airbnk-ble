@@ -264,8 +264,10 @@ async def test_runtime_ignores_advertisement_older_than_status_response(
     assert runtime.state.lock_events == status.lock_events
 
 
+@pytest.mark.parametrize("refresh_profile", [False, True])
 async def test_decoding_reload_rejects_pre_command_advertisement(
     hass: HomeAssistant,
+    refresh_profile: bool,
 ) -> None:
     """A settings reload must not replay a packet older than the command."""
     bootstrap = BootstrapData(
@@ -293,7 +295,10 @@ async def test_decoding_reload_rejects_pre_command_advertisement(
         advertisement=SimpleNamespace(
             manufacturer_data={
                 MANUFACTURER_ID_AIRBNK: build_advertisement_payload(
-                    serial_fragment=bootstrap.lock_sn[:9], lock_events=4
+                    serial_fragment=bootstrap.lock_sn[:9],
+                    lock_events=4,
+                    voltage=4.9,
+                    battery_flags=0x10,
                 )
             }
         ),
@@ -311,19 +316,31 @@ async def test_decoding_reload_rejects_pre_command_advertisement(
         assert runtime.is_locked
         runtime._apply_status_response(
             parse_status_response(
-                build_status_payload(raw_state_nibble=5, lock_events=5)
+                build_status_payload(raw_state_nibble=5, lock_events=5, voltage=5.2)
             )
         )
         assert runtime.is_locked is False
+        assert runtime.state.battery_percent == 30
+        assert runtime.state.is_low_battery is True
         await runtime.async_stop()
+        data = dict(entry.data)
+        if refresh_profile:
+            data["battery_profile"] = [
+                {"voltage": 4.8, "percent": 0.0},
+                {"voltage": 5.2, "percent": 40.0},
+                {"voltage": 5.8, "percent": 100.0},
+            ]
         hass.config_entries.async_update_entry(
-            entry, options={"use_advertisement_state_aliases": True}
+            entry, data=data, options={"use_advertisement_state_aliases": True}
         )
         reloaded = AirbnkLockRuntime(hass, entry, bootstrap)
         await reloaded.async_start()
         try:
             assert reloaded.is_locked is False
             assert reloaded.state.lock_events == 5
+            assert reloaded.state.voltage == pytest.approx(5.2)
+            assert reloaded.state.battery_percent == (40 if refresh_profile else 30)
+            assert reloaded.state.is_low_battery is True
             assert (
                 reloaded.state.last_contact_monotonic
                 == runtime.state.last_contact_monotonic
@@ -331,7 +348,7 @@ async def test_decoding_reload_rejects_pre_command_advertisement(
             cached.time = monotonic()
             fresh = bytearray(
                 build_advertisement_payload(
-                    serial_fragment=bootstrap.lock_sn[:9], lock_events=6
+                    serial_fragment=bootstrap.lock_sn[:9], lock_events=6, voltage=5.8
                 )
             )
             fresh[-2] = 0x42
@@ -343,6 +360,9 @@ async def test_decoding_reload_rejects_pre_command_advertisement(
             )
             assert reloaded.is_locked
             assert reloaded.state.lock_events == 6
+            assert reloaded.state.voltage == pytest.approx(5.8)
+            assert reloaded.state.battery_percent == (100 if refresh_profile else 70)
+            assert reloaded.state.is_low_battery is False
         finally:
             await reloaded.async_stop()
 
