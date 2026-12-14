@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.2.6 - 2026-12-13
 
 - Fix reversed M531 Bluetooth state updates after successful commands. A
   per-lock option, **Use alternate Bluetooth state decoding**, is available
