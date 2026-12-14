@@ -15,6 +15,7 @@ from custom_components.airbnk_ble.airbnk import (
     migrate_legacy_entry,
     migrate_legacy_entry_data,
     parse_advertisement_data,
+    parse_lock_advertisement,
     parse_status_response,
     validate_entry,
     validate_entry_data,
@@ -190,6 +191,40 @@ def test_build_entry_options_normalizes_defaults_for_model() -> None:
     assert options["supports_remote_unlock"] is True
     assert options["expose_cover"] is False
     assert options["retry_count"] == 3
+
+
+def test_m531_defaults_and_existing_permissions() -> None:
+    new = build_entry_options(name="Test", lock_model="M531")
+    assert new["use_advertisement_state_aliases"]
+    assert new["supports_remote_lock"] and new["supports_remote_unlock"]
+    assert not new["reverse_commands"]
+    for old in ({}, {"supports_remote_lock": False}):
+        existing = validate_entry_options(old, lock_model="M531", legacy_data={})
+        assert existing["use_advertisement_state_aliases"]
+        assert not existing["supports_remote_lock"]
+    existing = validate_entry_options(
+        {"use_advertisement_state_aliases": False, "reverse_commands": True},
+        lock_model="M531",
+        legacy_data={"supports_remote_lock": True, "supports_remote_unlock": False},
+    )
+    assert existing["supports_remote_lock"] and not existing["supports_remote_unlock"]
+    assert not existing["use_advertisement_state_aliases"]
+    assert existing["reverse_commands"]
+
+
+def test_b100_decoding_unchanged_for_every_state_byte() -> None:
+    options = validate_entry_options({}, lock_model="B100", legacy_data={})
+    assert not options["use_advertisement_state_aliases"]
+    assert not options["supports_remote_lock"] and not options["reverse_commands"]
+    payload = bytearray(build_advertisement_payload())
+    for flags in range(256):
+        payload[-2] = flags
+        parsed = parse_lock_advertisement(
+            bytes(payload),
+            expected_lock_sn="B100LOCK00000001",
+            use_aliases=options["use_advertisement_state_aliases"],
+        )
+        assert parsed == parse_advertisement_data(bytes(payload))
 
 
 def test_entry_options_use_matching_profile_capability_defaults() -> None:

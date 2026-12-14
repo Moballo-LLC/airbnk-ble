@@ -28,7 +28,7 @@ from .airbnk import (
     calculate_battery_percentage,
     extract_manufacturer_payload,
     normalize_battery_profile,
-    parse_advertisement_data,
+    parse_lock_advertisement,
     validate_entry_options,
 )
 from .const import (
@@ -44,6 +44,7 @@ from .const import (
     CONF_SUPPORTS_REMOTE_LOCK,
     CONF_SUPPORTS_REMOTE_UNLOCK,
     CONF_UNAVAILABLE_AFTER,
+    CONF_USE_ADVERTISEMENT_STATE_ALIASES,
     DOMAIN,
     LOCK_STATE_JAMMED,
     LOCK_STATE_LOCKED,
@@ -128,6 +129,9 @@ class AirbnkLockRuntime:
         self.name = str(options[CONF_NAME])
         self.lock_icon = str(options[CONF_LOCK_ICON])
         self.reverse_commands = bool(options[CONF_REVERSE_COMMANDS])
+        self.use_advertisement_state_aliases = bool(
+            options[CONF_USE_ADVERTISEMENT_STATE_ALIASES]
+        )
         self.supports_remote_lock = bool(options[CONF_SUPPORTS_REMOTE_LOCK])
         self.supports_remote_unlock = bool(options[CONF_SUPPORTS_REMOTE_UNLOCK])
         self.expose_cover = bool(options[CONF_EXPOSE_COVER])
@@ -359,8 +363,9 @@ class AirbnkLockRuntime:
             return None
 
         try:
-            parsed = parse_advertisement_data(
+            parsed = parse_lock_advertisement(
                 manufacturer_payload,
+                use_aliases=self.use_advertisement_state_aliases,
                 expected_lock_sn=self.lock_sn,
             )
         except AirbnkProtocolError as err:

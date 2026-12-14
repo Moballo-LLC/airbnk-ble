@@ -5,6 +5,7 @@ from __future__ import annotations
 # ruff: noqa: F401
 import string
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 from homeassistant.const import CONF_NAME
@@ -20,6 +21,7 @@ from pyairbnk import (
     battery_profile_to_storage,
     calculate_battery_percentage,
     decrypt_bootstrap,
+    describe_status_state_nibble,
     extract_manufacturer_payload,
     generate_operation_code,
     normalize_battery_profile,
@@ -51,6 +53,7 @@ from .const import (
     CONF_SUPPORTS_REMOTE_LOCK,
     CONF_SUPPORTS_REMOTE_UNLOCK,
     CONF_UNAVAILABLE_AFTER,
+    CONF_USE_ADVERTISEMENT_STATE_ALIASES,
     CONF_VOLTAGE_THRESHOLDS,
     DEFAULT_COMMAND_TIMEOUT,
     DEFAULT_CONNECTIVITY_PROBE_INTERVAL,
@@ -62,8 +65,10 @@ from .const import (
     DEFAULT_SUPPORTS_REMOTE_LOCK,
     DEFAULT_SUPPORTS_REMOTE_UNLOCK,
     DEFAULT_UNAVAILABLE_AFTER,
+    LOCK_STATE_LOCKED,
+    LOCK_STATE_UNLOCKED,
 )
-from .profiles import get_model_profile
+from .profiles import ModelProfile, get_model_profile
 
 _MDI_ICON_CHARACTERS = frozenset(string.ascii_lowercase + string.digits + "-")
 
@@ -91,8 +96,40 @@ def model_profile_capability_default(
 ) -> bool:
     """Return a boolean capability default exposed by a pyairbnk profile."""
 
+    # The pinned pyairbnk 1.2.1 predates both M531 defaults.
+    if (
+        getattr(model_profile, "key", None) == "m531"
+        and not hasattr(model_profile, CONF_USE_ADVERTISEMENT_STATE_ALIASES)
+        and capability
+        in (CONF_SUPPORTS_REMOTE_LOCK, CONF_USE_ADVERTISEMENT_STATE_ALIASES)
+    ):
+        return True
     value = getattr(model_profile, capability, fallback)
     return value if isinstance(value, bool) else fallback
+
+
+def parse_lock_advertisement(
+    payload: bytes, *, expected_lock_sn: str, use_aliases: bool
+) -> AdvertisementData:
+    """Decode a matched lock with its per-entry advertisement setting."""
+
+    kwargs: dict[str, Any] = {"expected_lock_sn": expected_lock_sn}
+    native_aliases = hasattr(ModelProfile, CONF_USE_ADVERTISEMENT_STATE_ALIASES)
+    if native_aliases and use_aliases:
+        kwargs[CONF_USE_ADVERTISEMENT_STATE_ALIASES] = True
+    parsed = parse_advertisement_data(payload, **kwargs)
+    if native_aliases or not use_aliases:
+        return parsed
+
+    # Compatibility for pyairbnk 1.2.1 until the native parser is released.
+    code = (parsed.state_flags >> 4) & 7
+    if code not in (4, 5):
+        return parsed
+    return replace(
+        parsed,
+        lock_state=LOCK_STATE_LOCKED if code == 4 else LOCK_STATE_UNLOCKED,
+        raw_state_label=describe_status_state_nibble(code),
+    )
 
 
 def build_entry_data(
@@ -141,6 +178,9 @@ def validate_entry_options(
         supports_remote_lock_value = options[CONF_SUPPORTS_REMOTE_LOCK]
     elif legacy_data is not None and CONF_SUPPORTS_REMOTE_LOCK in legacy_data:
         supports_remote_lock_value = legacy_data[CONF_SUPPORTS_REMOTE_LOCK]
+    elif legacy_data is not None and getattr(model_profile, "key", None) == "m531":
+        # Never grant a previously absent command capability on upgrade.
+        supports_remote_lock_value = False
     else:
         supports_remote_lock_value = model_profile_capability_default(
             model_profile,
@@ -174,6 +214,14 @@ def validate_entry_options(
         CONF_REVERSE_COMMANDS: bool(
             _value(CONF_REVERSE_COMMANDS, DEFAULT_REVERSE_COMMANDS)
         ),
+        CONF_USE_ADVERTISEMENT_STATE_ALIASES: bool(
+            _value(
+                CONF_USE_ADVERTISEMENT_STATE_ALIASES,
+                model_profile_capability_default(
+                    model_profile, CONF_USE_ADVERTISEMENT_STATE_ALIASES, False
+                ),
+            )
+        ),
         CONF_SUPPORTS_REMOTE_LOCK: bool(supports_remote_lock_value),
         CONF_SUPPORTS_REMOTE_UNLOCK: bool(supports_remote_unlock_value),
         CONF_EXPOSE_COVER: bool(expose_cover_value),
@@ -201,6 +249,7 @@ def build_entry_options(
     lock_model: str,
     lock_icon: str | None = DEFAULT_LOCK_ICON,
     reverse_commands: bool = DEFAULT_REVERSE_COMMANDS,
+    use_advertisement_state_aliases: bool | None = None,
     supports_remote_lock: bool | None = None,
     supports_remote_unlock: bool | None = None,
     expose_cover: bool = DEFAULT_EXPOSE_COVER,
@@ -221,6 +270,10 @@ def build_entry_options(
         CONF_CONNECTIVITY_PROBE_INTERVAL: int(connectivity_probe_interval),
         CONF_UNAVAILABLE_AFTER: int(unavailable_after),
     }
+    if use_advertisement_state_aliases is not None:
+        raw_options[CONF_USE_ADVERTISEMENT_STATE_ALIASES] = bool(
+            use_advertisement_state_aliases
+        )
     if supports_remote_lock is not None:
         raw_options[CONF_SUPPORTS_REMOTE_LOCK] = bool(supports_remote_lock)
     if supports_remote_unlock is not None:
@@ -326,6 +379,11 @@ def validate_entry(
         lock_model=lock_model,
         legacy_data=data,
     )
+
+    # Resolve implicit decoding defaults at runtime. Loading an existing
+    # lock must not rewrite its options just to persist a new default.
+    if CONF_USE_ADVERTISEMENT_STATE_ALIASES not in options:
+        normalized_options.pop(CONF_USE_ADVERTISEMENT_STATE_ALIASES)
 
     bootstrap = BootstrapData(
         lock_sn=lock_sn,

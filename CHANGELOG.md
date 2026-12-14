@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Fix reversed M531 Bluetooth state updates after successful commands. A
+  per-lock decoding option defaults to off for all other models.
+- Enable the Lock command for new M531 setups. Keep existing command settings.
+
 ## 2.2.5 - 2026-12-11
 
 - At startup, use the newest valid cached Bluetooth advertisement from any

@@ -201,7 +201,10 @@ The same options screen also includes:
 
 - `Enable Unlock/Open command`: leave this on if pressing `Unlock` or `Open` should unlock or release the latch.
 - `Add a Cover entity for Open/Close`: adds a `cover` entity for dashboards or automations that expect open/close controls. Cover `Open` uses the Unlock/Open command. Cover `Close` uses the Lock command, so `Enable Lock command` must also be on.
-- `Swap lock and unlock commands`: use this only if your specific hardware acts reversed.
+- `Swap lock and unlock commands`: use this only if the lock physically moves in the wrong direction.
+- `Use M531 Bluetooth state decoding`: enable this if commands work correctly but the next advertisement reverses the displayed state (state codes 4 and 5). This setting changes only how this lock reports its state. It defaults to on for M531 and off for all other models.
+
+New M531 entries enable both commands by default. Existing entries keep their command settings. If your M531 already reported the correct state before the update, you can turn off M531 decoding under **Configure**. Verify the displayed state against the physical lock before relying on automations.
 
 ## Features
 

@@ -110,6 +110,75 @@ async def test_runtime_applies_advertisement_and_status_updates(
     assert runtime.state.voltage == 3.0
 
 
+@pytest.mark.parametrize(
+    "model,override,aliases",
+    [
+        ("M531", None, True),
+        ("M531", False, False),
+        ("M530", True, True),
+        ("B100", None, False),
+        ("M532", None, False),
+        ("Z999", None, False),
+    ],
+)
+async def test_fresh_advert_after_command_status(
+    hass: HomeAssistant, model, override, aliases
+):
+    """The same flags on the same board must follow each entry's setting."""
+    profile = get_model_profile(model)
+    bootstrap = BootstrapData(
+        lock_sn="TESTLOCK00000001",
+        lock_model=model,
+        profile=profile.key,
+        manufacturer_key=bytes(16),
+        binding_key=bytes(16),
+    )
+    options = {} if override is None else {"use_advertisement_state_aliases": override}
+    entry = MockConfigEntry(
+        domain="airbnk_ble",
+        title="Test",
+        data=build_entry_data(
+            mac_address="AA:BB:CC:DD:EE:FF",
+            bootstrap=bootstrap,
+            battery_profile=profile.default_battery_profile,
+        ),
+        options=options,
+    )
+    runtime = AirbnkLockRuntime(hass, entry, bootstrap)
+    for operation in (OPERATION_LOCK, OPERATION_UNLOCK):
+        assert runtime._wire_operation_for(operation) == operation
+    for flags, expected in ((0x42, 1), (0x52, 0), (0x62, 2)):
+        status = parse_status_response(
+            build_status_payload(raw_state_nibble=flags >> 4)
+        )
+        runtime._apply_status_response(status)
+        assert runtime.state.lock_state == expected
+        payload = bytearray(
+            build_advertisement_payload(
+                serial_fragment=bootstrap.lock_sn[:9],
+                board_model=21,
+                firmware_version=(1, 2, 4),
+            )
+        )
+        payload[-2] = flags
+        info = SimpleNamespace(
+            time=monotonic(),
+            source="local",
+            rssi=-60,
+            connectable=False,
+            advertisement=SimpleNamespace(
+                manufacturer_data={MANUFACTURER_ID_AIRBNK: bytes(payload)}
+            ),
+        )
+        runtime._async_handle_bluetooth_event(info, BluetoothChange.ADVERTISEMENT)
+        assert runtime.state.advert_state_flags == flags
+        assert runtime.state.lock_state == (
+            expected if aliases or expected == 2 else 1 - expected
+        )
+        if aliases and expected != 2:
+            assert runtime.state.advert_state_label == status.raw_state_label
+
+
 async def test_runtime_ignores_advertisement_older_than_status_response(
     hass: HomeAssistant,
 ) -> None:

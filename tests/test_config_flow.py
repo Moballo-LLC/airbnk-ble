@@ -19,6 +19,7 @@ from custom_components.airbnk_ble.cloud_api import (
     AirbnkCloudLock,
     AirbnkCloudSession,
 )
+from custom_components.airbnk_ble.config_flow import _confirm_lock_schema
 from custom_components.airbnk_ble.const import (
     CONF_LOCK_SN,
     CONF_MAC_ADDRESS,
@@ -324,6 +325,39 @@ async def test_cloud_flow_keeps_email_after_verification_code_request_failure(
         assert email_field.default() == "user@example.com"
 
 
+@pytest.mark.parametrize(
+    "profile,aliases,remote_lock",
+    [("b100", False, False), ("m531", True, True), ("m532", False, True)],
+)
+async def test_confirmation_uses_independent_model_defaults(
+    profile, aliases, remote_lock
+):
+    schema = _confirm_lock_schema(
+        user_input=None,
+        candidates={},
+        name="Test",
+        profile_key=profile,
+        preferred_address=None,
+    )
+    defaults = {
+        field.schema: field.default()
+        for field in schema.schema
+        if field.schema
+        in {
+            "use_advertisement_state_aliases",
+            "reverse_commands",
+            "supports_remote_lock",
+            "supports_remote_unlock",
+        }
+    }
+    assert defaults == {
+        "use_advertisement_state_aliases": aliases,
+        "reverse_commands": False,
+        "supports_remote_lock": remote_lock,
+        "supports_remote_unlock": True,
+    }
+
+
 async def test_options_flow_updates_entry_options_without_touching_connection_data(
     hass: HomeAssistant,
 ) -> None:
@@ -418,6 +452,7 @@ async def test_options_flow_updates_entry_options_without_touching_connection_da
                 "name": "Front Door",
                 "lock_icon": "mdi:mailbox-up-outline",
                 "reverse_commands": True,
+                "use_advertisement_state_aliases": True,
                 "supports_remote_lock": False,
                 "supports_remote_unlock": True,
                 "expose_cover": True,
@@ -431,6 +466,7 @@ async def test_options_flow_updates_entry_options_without_touching_connection_da
     assert result["type"] == "create_entry"
     assert entry.data["mac_address"] == "AA:BB:CC:DD:EE:FF"
     assert entry.options["name"] == "Front Door"
+    assert entry.options["use_advertisement_state_aliases"] is True
     assert entry.options["lock_icon"] == "mdi:mailbox-up-outline"
     assert entry.options["supports_remote_unlock"] is True
     assert entry.options["expose_cover"] is True
