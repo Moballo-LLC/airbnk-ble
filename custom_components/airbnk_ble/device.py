@@ -583,9 +583,7 @@ class AirbnkLockRuntime:
         except Exception as err:
             raise HomeAssistantError(str(err)) from err
 
-        self._apply_status_response(
-            result.status, observed_at=self._status_observed_at
-        )
+        self._apply_status_response(result.status, observed_at=self._status_observed_at)
 
         total_elapsed = time.monotonic() - operation_started
         self._log_command_timing(
@@ -630,22 +628,27 @@ class AirbnkLockRuntime:
         # position as unknown rather than jammed until a measured advert, a
         # command reply, or a later lock event still reporting jammed says
         # otherwise. A confirmed jam stays; a jam restored from before a
-        # Home Assistant restart is not treated as confirmed.
+        # Home Assistant restart is not treated as confirmed. A restarting
+        # lock can also step its counter back while held; that is not a
+        # later lock event, so the hold follows the lower counter.
         previous_jam_confirmed = (
             previous_state == LOCK_STATE_JAMMED and not self.state.restored
         )
+        held_events = self.state.held_jam_lock_events
         hold_jammed = (
             parsed.lock_state == LOCK_STATE_JAMMED
             and not previous_jam_confirmed
             and not battery_measured
             and (
                 not self.state.held_advert_jammed
-                or self.state.held_jam_lock_events == parsed.lock_events
+                or held_events is None
+                or parsed.lock_events == held_events
+                or self._counter_behind(parsed.lock_events, held_events)
             )
         )
         if hold_jammed:
+            self.state.held_jam_lock_events = parsed.lock_events
             if not self.state.held_advert_jammed:
-                self.state.held_jam_lock_events = parsed.lock_events
                 _LOGGER.warning(
                     "Airbnk lock %s reports jammed with a placeholder battery "
                     "reading (raw=0x%02X events=%s voltage=%.2f); it appears to "
@@ -723,9 +726,14 @@ class AirbnkLockRuntime:
             observed_at = MONOTONIC_TIME()
         # An advert received after the reply was read is newer; keep its
         # state and counter instead of rolling them back to the reply's.
+        # A late advert whose counter is behind the reply's still carries
+        # the lock's state from before this command, so the reply wins.
         superseded = (
             self.state.last_advert_monotonic is not None
             and self.state.last_advert_monotonic > observed_at
+            and not self._counter_behind(
+                self.state.lock_events or 0, parsed.lock_events
+            )
         )
         self.state.available = True
         self.state.reachable = True
@@ -873,10 +881,7 @@ class AirbnkLockRuntime:
                 "turn on 'Enable Lock command' if this device supports "
                 "Bluetooth locking."
             )
-        if (
-            requested_operation == OPERATION_UNLOCK
-            and not self.supports_remote_unlock
-        ):
+        if requested_operation == OPERATION_UNLOCK and not self.supports_remote_unlock:
             return (
                 "The Unlock/Open command is turned off for this Airbnk BLE "
                 "entry. Go to Settings > Devices & Services > Airbnk BLE > "
