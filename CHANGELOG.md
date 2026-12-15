@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.2.7 - 2026-12-15
 
 - When a lock restarts it can report "jammed" with a placeholder battery
   reading (0.00 V, 9.00 V, or far above the battery's full voltage). Show
@@ -19,6 +19,10 @@
   that advertisements use. A reply wins a timestamp tie, and an
   advertisement received after the reply is no longer rolled back by it,
   unless that advertisement still shows the lock from before the command.
+- Keep the firmware version, board model and opening direction when the
+  integration reloads right after a command (#48).
+- Keep a command reply received while Home Assistant is starting instead of
+  replacing it with the lock state saved before the restart (#46).
 
 ## 2.2.6 - 2026-12-13
 
