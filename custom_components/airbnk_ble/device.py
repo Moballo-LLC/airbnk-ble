@@ -13,6 +13,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING
 
 from homeassistant.components import bluetooth
+from homeassistant.components.bluetooth import MONOTONIC_TIME
 from homeassistant.const import CONF_NAME
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
@@ -68,6 +69,11 @@ AGE_UPDATE_INTERVAL_SECONDS = 15
 SLOW_COMMAND_LOG_SECONDS = 5.0
 CONNECTIVITY_PROBE_TIMEOUT_SECONDS = 10.0
 COMMAND_RETRY_DELAY_SECONDS = 0.5
+# Lock event counters are unsigned 32-bit values.
+LOCK_EVENTS_MODULUS = 1 << 32
+# Readings this far above the profile's full voltage are not real
+# measurements. Locks have been seen reporting 9.00 V while restarting.
+MAX_PLAUSIBLE_VOLTAGE_FACTOR = 1.25
 
 
 @dataclass(slots=True)
@@ -105,6 +111,9 @@ class AirbnkLockState:
     last_probe_successful: bool | None = None
     last_advert_payload_hex: str | None = None
     last_status_payload_hex: str | None = None
+    lock_events_regressions: int = 0
+    last_lock_events_regression: tuple[int, int] | None = None
+    held_advert_jammed: bool = False
 
 
 class AirbnkLockRuntime:
@@ -586,20 +595,47 @@ class AirbnkLockRuntime:
         previous_events = self.state.lock_events
         previous_flags = self.state.advert_state_flags
         previous_available = self.state.available
+        counter_regressed = self._note_lock_events(
+            parsed.lock_events, source="advertisement"
+        )
+        battery_measured = self._is_plausible_voltage(parsed.voltage)
         self.state.last_advert_monotonic = observed_at
         self.state.last_contact_monotonic = observed_at
         self.state.available = not self._has_stale_contact()
         if self.state.available:
             self.state.reachable = True
-        self.state.lock_state = parsed.lock_state
-        self.state.voltage = parsed.voltage
-        self.state.battery_percent = calculate_battery_percentage(
-            parsed.voltage,
-            self.battery_profile,
+        # A lock that has just restarted advertises "jammed" (position
+        # unknown) with placeholder battery readings and an older counter.
+        # Keep the last known state until a measured advert or a command
+        # response confirms the jam.
+        hold_jammed = (
+            parsed.lock_state == LOCK_STATE_JAMMED
+            and previous_state != LOCK_STATE_JAMMED
+            and (counter_regressed or not battery_measured)
         )
+        self.state.held_advert_jammed = hold_jammed
+        if hold_jammed:
+            _LOGGER.warning(
+                "Ignoring unconfirmed jammed advert for %s: raw=0x%02X "
+                "events=%s voltage=%.2f; the lock appears to be restarting",
+                self.address,
+                parsed.state_flags,
+                parsed.lock_events,
+                parsed.voltage,
+            )
+        else:
+            self.state.lock_state = parsed.lock_state
+        if battery_measured:
+            self.state.voltage = parsed.voltage
+            self.state.battery_percent = calculate_battery_percentage(
+                parsed.voltage,
+                self.battery_profile,
+            )
+            self.state.is_low_battery = parsed.is_low_battery
         self.state.rssi = service_info.rssi
+        # The counter signs every command, so it must follow the lock even
+        # when the lock restarts with an older saved value.
         self.state.lock_events = parsed.lock_events
-        self.state.is_low_battery = parsed.is_low_battery
         self.state.last_source = getattr(service_info, "source", None)
         self.state.firmware_version = parsed.firmware_version
         self.state.board_model = parsed.board_model
@@ -640,22 +676,29 @@ class AirbnkLockRuntime:
         """Apply an active command response to the runtime state."""
 
         previous_state = self.state.lock_state
+        self._note_lock_events(parsed.lock_events, source="status response")
         self.state.available = True
         self.state.reachable = True
         self.state.lock_state = parsed.lock_state
-        self.state.voltage = parsed.voltage
-        self.state.battery_percent = calculate_battery_percentage(
-            parsed.voltage,
-            self.battery_profile,
-        )
-        self.state.lock_events = max(self.state.lock_events or 0, parsed.lock_events)
+        self.state.held_advert_jammed = False
+        if self._is_plausible_voltage(parsed.voltage):
+            self.state.voltage = parsed.voltage
+            self.state.battery_percent = calculate_battery_percentage(
+                parsed.voltage,
+                self.battery_profile,
+            )
+        # The lock's own reply is the authoritative counter, including after
+        # a restart that went back to an older saved value.
+        self.state.lock_events = parsed.lock_events
         self.state.status_state_byte = parsed.state_byte
         self.state.status_state_nibble = parsed.raw_state_nibble
         self.state.status_state_label = parsed.raw_state_label
         self.state.status_trailing_byte = parsed.trailing_byte
         self.state.last_source = "status_response"
         self.state.restored = False
-        self.state.last_contact_monotonic = time.monotonic()
+        # Use the Bluetooth stack's clock so the timestamp guard compares
+        # like with like against advertisement times.
+        self.state.last_contact_monotonic = MONOTONIC_TIME()
         _LOGGER.info(
             (
                 "AirBnk status response for %s: normalized=%s previous=%s "
@@ -672,6 +715,39 @@ class AirbnkLockRuntime:
             parsed.voltage,
         )
         self._notify_callbacks()
+
+    def _note_lock_events(self, lock_events: int, *, source: str) -> bool:
+        """Record and return whether the lock counter went backwards.
+
+        Counters wrap at 32 bits, so compare them with serial arithmetic.
+        A backwards step means the lock restarted from an older saved value.
+        """
+
+        previous = self.state.lock_events
+        if previous is None:
+            return False
+        delta = (lock_events - previous) % LOCK_EVENTS_MODULUS
+        if delta < LOCK_EVENTS_MODULUS // 2:
+            return False
+        self.state.lock_events_regressions += 1
+        self.state.last_lock_events_regression = (previous, lock_events)
+        _LOGGER.warning(
+            "Airbnk lock counter for %s went back from %s to %s in a %s; "
+            "the lock probably restarted, following its new counter",
+            self.address,
+            previous,
+            lock_events,
+            source,
+        )
+        return True
+
+    def _is_plausible_voltage(self, voltage: float) -> bool:
+        """Return whether a reported voltage looks like a real measurement."""
+
+        if voltage <= 0:
+            return False
+        full_voltage = max(point.voltage for point in self.battery_profile)
+        return voltage <= full_voltage * MAX_PLAUSIBLE_VOLTAGE_FACTOR
 
     @callback
     def restore_lock_state(self, lock_state: int) -> None:

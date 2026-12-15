@@ -56,6 +56,8 @@ async def async_get_config_entry_diagnostics(
             "firmware_version": runtime.state.firmware_version,
             "board_model": runtime.state.board_model,
             "opens_clockwise": runtime.state.opens_clockwise,
+            "lock_events_regressions": runtime.state.lock_events_regressions,
+            "held_advert_jammed": runtime.state.held_advert_jammed,
             "connectivity_probe_interval": runtime.connectivity_probe_interval,
         }
     return result

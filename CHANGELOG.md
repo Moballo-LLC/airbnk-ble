@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- When a lock restarts, it can report "jammed" with a 0 V or out-of-range
+  battery reading and an older event counter. Keep the last known lock state
+  and battery reading until a measured advertisement or a command reply
+  confirms the jam (#47).
+- Follow the lock's event counter when it goes backwards after a restart,
+  including in command replies, so later commands are signed with the
+  counter the lock expects. Count these restarts in diagnostics.
+- Time command replies with the Bluetooth clock that advertisements use.
+
 ## 2.2.6 - 2026-12-13
 
 - Fix reversed M531 Bluetooth state updates after successful commands. A
