@@ -48,6 +48,7 @@ def _build_runtime():
         last_probe_successful=True,
         last_advert_payload_hex="BABA",
         last_status_payload_hex="AA0000",
+        held_advert_jammed=True,
     )
     return SimpleNamespace(
         lock_sn="B100LOCK00000001",
@@ -179,6 +180,7 @@ async def test_entities_expose_runtime_state_and_commands() -> None:
     assert lock_entity.extra_state_attributes["remote_unlock_supported"] is True
     assert lock_entity.extra_state_attributes["restored_until_first_advert"] is True
     assert lock_entity.extra_state_attributes["state_is_stale"] is True
+    assert lock_entity.extra_state_attributes["advert_jam_unconfirmed"] is True
 
     await lock_entity.async_lock()
     await lock_entity.async_unlock()

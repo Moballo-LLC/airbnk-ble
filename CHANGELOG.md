@@ -2,14 +2,18 @@
 
 ## Unreleased
 
-- When a lock restarts, it can report "jammed" with a 0 V or out-of-range
-  battery reading and an older event counter. Keep the last known lock state
-  and battery reading until a measured advertisement or a command reply
-  confirms the jam (#47).
+- When a lock restarts it can report "jammed" with a placeholder battery
+  reading (0 V or well above any battery's full voltage). Show the lock
+  position as unknown instead of jammed until a measured advertisement or a
+  command reply reports it (#47). A jam already reported stays jammed.
+- Ignore placeholder voltages for the voltage and battery level sensors.
+  The low-battery flag still updates from every advertisement.
 - Follow the lock's event counter when it goes backwards after a restart,
   including in command replies, so later commands are signed with the
-  counter the lock expects. Count these restarts in diagnostics.
-- Time command replies with the Bluetooth clock that advertisements use.
+  counter the lock expects. Diagnostics count these backwards steps.
+- Time command replies with the Bluetooth clock that advertisements use,
+  let a command reply win over an advertisement with the same timestamp, and
+  keep a newer advertisement's state when a slower command reply arrives.
 
 ## 2.2.6 - 2026-12-13
 
