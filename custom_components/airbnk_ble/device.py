@@ -675,9 +675,9 @@ class AirbnkLockRuntime:
 
     @callback
     def restore_lock_state(self, lock_state: int) -> None:
-        """Restore the last known HA lock state until a fresh advert arrives."""
+        """Use the last known HA lock state as a fallback for device state."""
 
-        if self.has_advertisement:
+        if self.has_advertisement or self.state.last_source == "status_response":
             return
         self.state.lock_state = lock_state
         self.state.last_source = "restored_state"

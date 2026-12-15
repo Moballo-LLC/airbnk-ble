@@ -22,6 +22,8 @@ from custom_components.airbnk_ble.airbnk import (
     parse_status_response,
 )
 from custom_components.airbnk_ble.const import (
+    LOCK_STATE_LOCKED,
+    LOCK_STATE_UNLOCKED,
     MANUFACTURER_ID_AIRBNK,
     OPERATION_LOCK,
     OPERATION_UNLOCK,
@@ -269,7 +271,7 @@ async def test_decoding_reload_rejects_pre_command_advertisement(
     hass: HomeAssistant,
     refresh_profile: bool,
 ) -> None:
-    """A settings reload must not replay a packet older than the command."""
+    """A settings reload preserves the command result over older state."""
     bootstrap = BootstrapData(
         lock_sn="M531LOCK00000001",
         lock_model="M531",
@@ -336,7 +338,11 @@ async def test_decoding_reload_rejects_pre_command_advertisement(
         reloaded = AirbnkLockRuntime(hass, entry, bootstrap)
         await reloaded.async_start()
         try:
-            assert reloaded.is_locked is False
+            assert reloaded.has_advertisement is False
+            reloaded.restore_lock_state(LOCK_STATE_LOCKED)
+            assert reloaded.state.lock_state == LOCK_STATE_UNLOCKED
+            assert reloaded.state.last_source == "status_response"
+            assert reloaded.state.restored is False
             assert reloaded.state.lock_events == 5
             assert reloaded.state.voltage == pytest.approx(5.2)
             assert reloaded.state.battery_percent == (40 if refresh_profile else 30)
