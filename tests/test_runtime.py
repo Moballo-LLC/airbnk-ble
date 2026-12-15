@@ -299,6 +299,9 @@ async def test_decoding_reload_rejects_pre_command_advertisement(
                     lock_events=4,
                     voltage=4.9,
                     battery_flags=0x10,
+                    board_model=21,
+                    firmware_version=(1, 2, 4),
+                    opens_clockwise=False,
                 )
             }
         ),
@@ -341,6 +344,10 @@ async def test_decoding_reload_rejects_pre_command_advertisement(
             assert reloaded.state.voltage == pytest.approx(5.2)
             assert reloaded.state.battery_percent == (40 if refresh_profile else 30)
             assert reloaded.state.is_low_battery is True
+            assert reloaded.state.firmware_version == "1.2.4"
+            assert reloaded.state.board_model == 21
+            assert reloaded.state.opens_clockwise is False
+            assert _device_text(reloaded.device_info, "sw_version") == "1.2.4"
             assert (
                 reloaded.state.last_contact_monotonic
                 == runtime.state.last_contact_monotonic
