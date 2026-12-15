@@ -742,10 +742,20 @@ class AirbnkLockRuntime:
         # the counter the command was signed with still carries the lock's
         # state from before this command, so the reply wins. A counter below
         # the signed one is a restart after the reply, so that advert wins.
+        # When the reply's counter differs from the signed one (for example
+        # it went back after a restart), an advert still carrying the signed
+        # counter is a repeat from before this command, so the reply wins.
         advert_events = self.state.lock_events or 0
-        stale_advert = self._counter_behind(advert_events, parsed.lock_events) and (
-            sent_lock_events is None
-            or not self._counter_behind(advert_events, sent_lock_events)
+        stale_advert = (
+            self._counter_behind(advert_events, parsed.lock_events)
+            and (
+                sent_lock_events is None
+                or not self._counter_behind(advert_events, sent_lock_events)
+            )
+        ) or (
+            sent_lock_events is not None
+            and advert_events == sent_lock_events
+            and parsed.lock_events != sent_lock_events
         )
         superseded = (
             self.state.last_advert_monotonic is not None

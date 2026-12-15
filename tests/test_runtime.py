@@ -568,6 +568,34 @@ async def test_restart_after_reply_keeps_restarted_counter(
     assert runtime.state.last_status_monotonic == 49.0
 
 
+async def test_restarted_reply_beats_repeated_pre_command_advert(
+    hass: HomeAssistant,
+) -> None:
+    """A reply whose counter went back beats a repeat of the signed advert."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3208, flags=0x42, voltage=5.9, observed_at=40.0),
+        None,
+    )
+    assert runtime.state.lock_state == 0
+    reply = parse_status_response(
+        build_status_payload(lock_events=3204, voltage=5.9, raw_state_nibble=1)
+    )
+    # The advert used to sign the command is delivered again while the
+    # command disconnects, after the reply was read.
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3208, flags=0x42, voltage=5.9, observed_at=50.0),
+        None,
+    )
+    runtime._apply_status_response(  # noqa: SLF001
+        reply, observed_at=49.0, sent_lock_events=3208
+    )
+    assert runtime.state.lock_state == 1
+    assert runtime.state.lock_events == 3204
+    assert runtime.state.last_source == "status_response"
+
+
 async def test_restart_hold_follows_counter_back(hass: HomeAssistant) -> None:
     """A counter stepping back while held is a restart, not a new event."""
 
