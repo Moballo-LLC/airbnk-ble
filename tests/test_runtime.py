@@ -5,15 +5,17 @@ from __future__ import annotations
 import asyncio
 from time import monotonic
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from bleak.exc import BleakError
 from homeassistant.components.bluetooth import BluetoothChange
-from homeassistant.core import HomeAssistant
+from homeassistant.components.lock import LockState
+from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import typing as ha_typing
 
+from custom_components.airbnk_ble import lock
 from custom_components.airbnk_ble.airbnk import (
     BootstrapData,
     build_entry_data,
@@ -891,3 +893,60 @@ async def test_runtime_probe_failure_marks_reachability_false(
     connect.assert_awaited_once()
     assert runtime.state.reachable is False
     assert runtime.state.last_probe_successful is False
+
+
+def _restore_test_runtime(hass: HomeAssistant) -> AirbnkLockRuntime:
+    profile = get_model_profile("M531")
+    bootstrap = BootstrapData(
+        lock_sn="M531LOCK00000002",
+        lock_model="M531",
+        profile=profile.key,
+        manufacturer_key=bytes(16),
+        binding_key=bytes(16),
+    )
+    entry = MockConfigEntry(
+        domain="airbnk_ble",
+        data=build_entry_data(
+            mac_address="AA:BB:CC:DD:EE:FF",
+            bootstrap=bootstrap,
+            battery_profile=profile.default_battery_profile,
+        ),
+    )
+    return AirbnkLockRuntime(hass, entry, bootstrap)
+
+
+@pytest.mark.parametrize("reply_during_restore", [False, True])
+async def test_lock_entity_restore_keeps_command_reply(
+    hass: HomeAssistant, reply_during_restore: bool
+) -> None:
+    """A command reply that lands while HA restores state is not overwritten."""
+
+    runtime = _restore_test_runtime(hass)
+    entity = lock.AirbnkBleLock(runtime)
+
+    async def last_state():
+        if reply_during_restore:
+            runtime._apply_status_response(  # noqa: SLF001
+                parse_status_response(
+                    build_status_payload(raw_state_nibble=0, lock_events=5)
+                )
+            )
+        return State("lock.test", LockState.LOCKED)
+
+    with (
+        patch.object(entity, "async_get_last_state", side_effect=last_state),
+        patch(
+            "homeassistant.helpers.entity.Entity.async_added_to_hass",
+            AsyncMock(return_value=None),
+        ),
+    ):
+        await entity.async_added_to_hass()
+
+    if reply_during_restore:
+        assert runtime.state.lock_state == LOCK_STATE_UNLOCKED
+        assert runtime.state.last_source == "status_response"
+        assert runtime.state.restored is False
+    else:
+        assert runtime.state.lock_state == LOCK_STATE_LOCKED
+        assert runtime.state.last_source == "restored_state"
+        assert runtime.state.restored is True
