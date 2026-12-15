@@ -3,17 +3,20 @@
 ## Unreleased
 
 - When a lock restarts it can report "jammed" with a placeholder battery
-  reading (0 V or well above any battery's full voltage). Show the lock
-  position as unknown instead of jammed until a measured advertisement or a
-  command reply reports it (#47). A jam already reported stays jammed.
+  reading (0.00 V, 9.00 V, or far above the battery's full voltage). Show
+  the lock position as unknown instead of jammed until a measured
+  advertisement, a command reply, or a later lock event that still reports
+  jammed (#47). A reported jam stays jammed, but a jam restored from before a
+  Home Assistant restart does not block this.
 - Ignore placeholder voltages for the voltage and battery level sensors.
   The low-battery flag still updates from every advertisement.
-- Follow the lock's event counter when it goes backwards after a restart,
-  including in command replies, so later commands are signed with the
-  counter the lock expects. Diagnostics count these backwards steps.
-- Time command replies with the Bluetooth clock that advertisements use,
-  let a command reply win over an advertisement with the same timestamp, and
-  keep a newer advertisement's state when a slower command reply arrives.
+- Command replies now follow the lock's event counter when it goes
+  backwards after a restart, as advertisements already did, so later
+  commands are signed with the counter the lock expects. Diagnostics count
+  these backwards steps.
+- Order command replies by when they were read, using the Bluetooth clock
+  that advertisements use. A reply wins a timestamp tie, and an
+  advertisement received after the reply is no longer rolled back by it.
 
 ## 2.2.6 - 2026-12-13
 

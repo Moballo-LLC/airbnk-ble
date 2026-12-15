@@ -47,6 +47,7 @@ async def test_diagnostics_redact_sensitive_fields(
     runtime.state.board_model = 1
     runtime.state.opens_clockwise = False
     runtime.state.lock_events_regressions = 1
+    runtime.state.last_lock_events_regression = (3208, 3204)
     runtime.state.held_advert_jammed = True
     runtime.connectivity_probe_interval = 0
 
@@ -55,6 +56,7 @@ async def test_diagnostics_redact_sensitive_fields(
     diagnostics = await async_get_config_entry_diagnostics(hass, mock_config_entry)
 
     assert diagnostics["runtime"]["lock_events_regressions"] == 1
+    assert diagnostics["runtime"]["last_lock_events_regression"] == (3208, 3204)
     assert diagnostics["runtime"]["held_advert_jammed"] is True
     assert diagnostics["entry"]["lock_sn"] == "**REDACTED**"
     assert diagnostics["entry"]["mac_address"] == "**REDACTED**"
