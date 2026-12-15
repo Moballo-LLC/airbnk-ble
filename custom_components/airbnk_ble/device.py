@@ -570,10 +570,11 @@ class AirbnkLockRuntime:
         ble_device = self._current_connectable_ble_device()
         if ble_device is not None:
             self._last_known_ble_device = ble_device
+        sent_lock_events = self.state.lock_events or 0
         try:
             result = await self._ble_client.async_send_operation(
                 operation=wire_operation,
-                current_lock_events=self.state.lock_events or 0,
+                current_lock_events=sent_lock_events,
                 bootstrap=self.bootstrap,
                 command_timeout=float(self.command_timeout),
                 status_update_callback=lambda parsed, payload_hex: (
@@ -583,7 +584,11 @@ class AirbnkLockRuntime:
         except Exception as err:
             raise HomeAssistantError(str(err)) from err
 
-        self._apply_status_response(result.status, observed_at=self._status_observed_at)
+        self._apply_status_response(
+            result.status,
+            observed_at=self._status_observed_at,
+            sent_lock_events=sent_lock_events,
+        )
 
         total_elapsed = time.monotonic() - operation_started
         self._log_command_timing(
@@ -715,8 +720,12 @@ class AirbnkLockRuntime:
         parsed: StatusResponseData,
         *,
         observed_at: float | None = None,
+        sent_lock_events: int | None = None,
     ) -> None:
-        """Apply an active command response to the runtime state."""
+        """Apply an active command response to the runtime state.
+
+        ``sent_lock_events`` is the counter the command was signed with.
+        """
 
         previous_state = self.state.lock_state
         # Use the Bluetooth stack's clock so the timestamp guard compares
@@ -726,14 +735,19 @@ class AirbnkLockRuntime:
             observed_at = MONOTONIC_TIME()
         # An advert received after the reply was read is newer; keep its
         # state and counter instead of rolling them back to the reply's.
-        # A late advert whose counter is behind the reply's still carries
-        # the lock's state from before this command, so the reply wins.
+        # A late advert whose counter is behind the reply's but not behind
+        # the counter the command was signed with still carries the lock's
+        # state from before this command, so the reply wins. A counter below
+        # the signed one is a restart after the reply, so that advert wins.
+        advert_events = self.state.lock_events or 0
+        stale_advert = self._counter_behind(advert_events, parsed.lock_events) and (
+            sent_lock_events is None
+            or not self._counter_behind(advert_events, sent_lock_events)
+        )
         superseded = (
             self.state.last_advert_monotonic is not None
             and self.state.last_advert_monotonic > observed_at
-            and not self._counter_behind(
-                self.state.lock_events or 0, parsed.lock_events
-            )
+            and not stale_advert
         )
         self.state.available = True
         self.state.reachable = True
@@ -758,7 +772,12 @@ class AirbnkLockRuntime:
         if not superseded:
             self.state.last_source = "status_response"
             self.state.restored = False
-            self.state.last_contact_monotonic = observed_at
+            # Never move contact time back past a later advert, so older
+            # cached adverts stay rejected.
+            last_contact = self.state.last_contact_monotonic
+            self.state.last_contact_monotonic = (
+                observed_at if last_contact is None else max(last_contact, observed_at)
+            )
         self.state.last_status_monotonic = observed_at
         _LOGGER.info(
             (

@@ -522,10 +522,46 @@ async def test_late_advert_with_older_counter_does_not_override_reply(
         _m532_advert(lock_events=100, flags=0x42, voltage=5.9, observed_at=50.0),
         None,
     )
-    runtime._apply_status_response(reply, observed_at=49.0)  # noqa: SLF001
+    runtime._apply_status_response(  # noqa: SLF001
+        reply, observed_at=49.0, sent_lock_events=100
+    )
     assert runtime.state.lock_state == 1
     assert runtime.state.lock_events == 101
     assert runtime.state.last_source == "status_response"
+    # Contact time does not move back, so an older cached advert is ignored.
+    assert runtime.state.last_contact_monotonic == 50.0
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=100, flags=0x42, voltage=5.9, observed_at=49.5),
+        None,
+    )
+    assert runtime.state.lock_state == 1
+    assert runtime.state.lock_events == 101
+
+
+async def test_restart_after_reply_keeps_restarted_counter(
+    hass: HomeAssistant,
+) -> None:
+    """A restart between reading the reply and disconnecting wins."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3208, flags=0x42, voltage=5.9, observed_at=40.0),
+        None,
+    )
+    reply = parse_status_response(
+        build_status_payload(lock_events=3209, voltage=5.9, raw_state_nibble=1)
+    )
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3204, flags=0x62, voltage=0.0, observed_at=50.0),
+        None,
+    )
+    runtime._apply_status_response(  # noqa: SLF001
+        reply, observed_at=49.0, sent_lock_events=3208
+    )
+    assert runtime.state.lock_events == 3204
+    assert runtime.state.lock_state is None
+    assert runtime.state.held_advert_jammed is True
+    assert runtime.state.last_status_monotonic == 49.0
 
 
 async def test_restart_hold_follows_counter_back(hass: HomeAssistant) -> None:

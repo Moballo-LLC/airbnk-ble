@@ -18,7 +18,7 @@
 - Order command replies by when they were read, using the Bluetooth clock
   that advertisements use. A reply wins a timestamp tie, and an
   advertisement received after the reply is no longer rolled back by it,
-  unless that advertisement's counter is behind the reply's.
+  unless that advertisement still shows the lock from before the command.
 
 ## 2.2.6 - 2026-12-13
 
