@@ -540,6 +540,42 @@ async def test_late_advert_with_older_counter_does_not_override_reply(
     )
     assert runtime.state.lock_state == 1
     assert runtime.state.lock_events == 101
+    # The overridden advert's time is the retained cutoff, so replaying it
+    # from the Bluetooth cache (as a reload does) is ignored too.
+    assert runtime.state.last_status_monotonic == 50.0
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=100, flags=0x42, voltage=5.9, observed_at=50.0),
+        None,
+    )
+    assert runtime.state.lock_state == 1
+    assert runtime.state.lock_events == 101
+
+
+async def test_restart_on_signed_counter_keeps_restart_advert(
+    hass: HomeAssistant,
+) -> None:
+    """A restart advert landing on the signed counter beats the reply."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3208, flags=0x42, voltage=5.9, observed_at=40.0),
+        None,
+    )
+    reply = parse_status_response(
+        build_status_payload(lock_events=3209, voltage=5.9, raw_state_nibble=1)
+    )
+    # The lock restarts during disconnect and comes back on 3208.
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3208, flags=0x62, voltage=0.0, observed_at=50.0),
+        None,
+    )
+    assert runtime.state.held_advert_jammed is True
+    runtime._apply_status_response(  # noqa: SLF001
+        reply, observed_at=49.0, sent_lock_events=3208
+    )
+    assert runtime.state.lock_events == 3208
+    assert runtime.state.lock_state is None
+    assert runtime.state.held_advert_jammed is True
 
 
 async def test_restart_after_reply_keeps_restarted_counter(

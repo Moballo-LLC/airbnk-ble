@@ -745,17 +745,29 @@ class AirbnkLockRuntime:
         # When the reply's counter differs from the signed one (for example
         # it went back after a restart), an advert still carrying the signed
         # counter is a repeat from before this command, so the reply wins.
+        # A held restart advert (jammed with a placeholder battery reading)
+        # is never from before the command, whatever its counter.
         advert_events = self.state.lock_events or 0
-        stale_advert = (
-            self._counter_behind(advert_events, parsed.lock_events)
-            and (
-                sent_lock_events is None
-                or not self._counter_behind(advert_events, sent_lock_events)
+        stale_advert = not self.state.held_advert_jammed and (
+            (
+                self._counter_behind(advert_events, parsed.lock_events)
+                and (
+                    sent_lock_events is None
+                    or not self._counter_behind(advert_events, sent_lock_events)
+                )
             )
-        ) or (
-            sent_lock_events is not None
-            and advert_events == sent_lock_events
-            and parsed.lock_events != sent_lock_events
+            or (
+                sent_lock_events is not None
+                and advert_events == sent_lock_events
+                and parsed.lock_events != sent_lock_events
+            )
+        )
+        overridden_advert_at = (
+            self.state.last_advert_monotonic
+            if stale_advert
+            and self.state.last_advert_monotonic is not None
+            and self.state.last_advert_monotonic > observed_at
+            else None
         )
         superseded = (
             self.state.last_advert_monotonic is not None
@@ -791,7 +803,11 @@ class AirbnkLockRuntime:
             self.state.last_contact_monotonic = (
                 observed_at if last_contact is None else max(last_contact, observed_at)
             )
-        self.state.last_status_monotonic = observed_at
+        # When the reply overrode a later stale advert, keep that advert's
+        # time as the cutoff so a reload cannot replay it from the cache.
+        self.state.last_status_monotonic = (
+            observed_at if overridden_advert_at is None else overridden_advert_at
+        )
         _LOGGER.info(
             (
                 "AirBnk status response for %s: normalized=%s previous=%s "
