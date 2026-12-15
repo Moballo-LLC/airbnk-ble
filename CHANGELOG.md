@@ -8,21 +8,23 @@
   advertisement, a command reply, or a later lock event that still reports
   jammed (#47). A counter that steps back during the restart is not treated
   as a later lock event. A reported jam stays jammed, but a jam restored from
-  before a Home Assistant restart does not block this.
+  before a Home Assistant restart does not block this. The lock shows an
+  `advert_jam_unconfirmed` attribute while this applies.
 - Ignore placeholder voltages for the voltage and battery level sensors.
-  The low-battery flag still updates from every advertisement.
+  The low-battery flag still updates from every accepted advertisement.
 - Command replies now follow the lock's event counter when it goes
   backwards after a restart, as advertisements already did, so later
-  commands are signed with the counter the lock expects. Diagnostics count
-  these backwards steps.
+  commands are signed with the counter the lock expects. Diagnostics record
+  how often this happened and the last step back, and show whether a
+  restart jam is being held.
 - Order command replies by when they were read, using the Bluetooth clock
   that advertisements use. A reply wins a timestamp tie, and an
   advertisement received after the reply is no longer rolled back by it,
   unless that advertisement still shows the lock from before the command.
 - Keep the firmware version, board model and opening direction when the
   integration reloads right after a command (#48).
-- Keep a command reply received while Home Assistant is starting instead of
-  replacing it with the lock state saved before the restart (#46).
+- Keep the lock state from a command reply when the integration reloads,
+  instead of replacing it with the entity's previously saved state (#46).
 
 ## 2.2.6 - 2026-12-13
 
