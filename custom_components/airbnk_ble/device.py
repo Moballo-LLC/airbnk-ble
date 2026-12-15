@@ -304,8 +304,8 @@ class AirbnkLockRuntime:
     async def async_stop(self) -> None:
         """Remove subscriptions and let an active probe finish disconnecting."""
 
-        # Retain the command voltage and the last advertised low-battery
-        # flag. Older packets cannot supply them after the timestamp check.
+        # Retain the command state and advertised battery flag and metadata.
+        # The timestamp check rejects older packets on reload.
         if self.state.last_source == "status_response":
             self.hass.data.setdefault(DOMAIN, {})[self.entry.entry_id] = (
                 self.lock_sn,
@@ -314,6 +314,9 @@ class AirbnkLockRuntime:
                     lock_events=self.state.lock_events,
                     voltage=self.state.voltage,
                     is_low_battery=self.state.is_low_battery,
+                    firmware_version=self.state.firmware_version,
+                    board_model=self.state.board_model,
+                    opens_clockwise=self.state.opens_clockwise,
                     last_contact_monotonic=self.state.last_contact_monotonic,
                     last_source="status_response",
                 ),
