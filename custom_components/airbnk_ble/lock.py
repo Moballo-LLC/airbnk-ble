@@ -145,6 +145,9 @@ class AirbnkBleLock(AirbnkBaseEntity, LockEntity, RestoreEntity):
             )
         if self._runtime.state.advert_state_label is not None:
             attrs["advert_state_meaning"] = self._runtime.state.advert_state_label
+        if self._runtime.state.held_advert_jammed:
+            # The advert says jammed, but the lock looks like it is restarting.
+            attrs["advert_jam_unconfirmed"] = True
         if self._runtime.state.advert_battery_flags is not None:
             attrs["advert_battery_flags_hex"] = (
                 f"0x{self._runtime.state.advert_battery_flags:02X}"

@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from bleak.exc import BleakError
-from homeassistant.components.bluetooth import BluetoothChange
+from homeassistant.components.bluetooth import MONOTONIC_TIME, BluetoothChange
 from homeassistant.components.lock import LockState
 from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError
@@ -17,6 +16,7 @@ from homeassistant.helpers import typing as ha_typing
 
 from custom_components.airbnk_ble import lock
 from custom_components.airbnk_ble.airbnk import (
+    BatteryBreakpoint,
     BootstrapData,
     build_entry_data,
     build_entry_options,
@@ -95,7 +95,11 @@ async def test_runtime_applies_advertisement_and_status_updates(
     runtime._apply_advertisement(  # noqa: SLF001
         advert,
         SimpleNamespace(
-            rssi=-60, source="local", connectable=False, device=None, time=monotonic()
+            rssi=-60,
+            source="local",
+            connectable=False,
+            device=None,
+            time=MONOTONIC_TIME(),
         ),
         payload_hex=build_advertisement_payload(serial_fragment=bootstrap.lock_sn[:9])
         .hex()
@@ -191,11 +195,11 @@ async def test_fresh_advert_after_command_status(
     runtime = AirbnkLockRuntime(hass, entry, bootstrap)
     for operation in (OPERATION_LOCK, OPERATION_UNLOCK):
         assert runtime._wire_operation_for(operation) == operation
-    for flags, expected in ((0x42, 1), (0x52, 0), (0x62, 2)):
+    for step, (flags, expected) in enumerate(((0x42, 1), (0x52, 0), (0x62, 2))):
         status = parse_status_response(
             build_status_payload(raw_state_nibble=flags >> 4)
         )
-        runtime._apply_status_response(status)
+        runtime._apply_status_response(status, observed_at=10.0 * step + 1)
         assert runtime.state.lock_state == expected
         payload = bytearray(
             build_advertisement_payload(
@@ -206,7 +210,7 @@ async def test_fresh_advert_after_command_status(
         )
         payload[-2] = flags
         info = SimpleNamespace(
-            time=monotonic(),
+            time=10.0 * step + 2,
             source="local",
             rssi=-60,
             connectable=False,
@@ -258,14 +262,541 @@ async def test_runtime_ignores_advertisement_older_than_status_response(
         ),
     )
 
-    with patch("custom_components.airbnk_ble.device.time") as clock:
-        clock.monotonic.return_value = 100.0
-        runtime._apply_status_response(status)  # noqa: SLF001
+    with (
+        patch("custom_components.airbnk_ble.device.time") as clock,
+        patch(
+            "custom_components.airbnk_ble.device.MONOTONIC_TIME",
+            return_value=100.0,
+        ),
+    ):
         clock.monotonic.return_value = 101.0
+        runtime._apply_status_response(status)  # noqa: SLF001
         runtime._async_handle_bluetooth_event(cached, None)  # noqa: SLF001
 
     assert runtime.state.lock_state == status.lock_state
     assert runtime.state.lock_events == status.lock_events
+    # The command stamp uses the Bluetooth clock that adverts carry.
+    assert runtime.state.last_contact_monotonic == 100.0
+
+
+def _m532_runtime(hass: HomeAssistant) -> AirbnkLockRuntime:
+    profile = get_model_profile("M532")
+    bootstrap = BootstrapData(
+        lock_sn="M532LOCK00000001",
+        lock_model="M532",
+        profile=profile.key,
+        manufacturer_key=bytes(16),
+        binding_key=bytes(16),
+    )
+    entry = MockConfigEntry(
+        domain="airbnk_ble",
+        title="Front Door",
+        data=build_entry_data(
+            mac_address="AA:BB:CC:DD:EE:FF",
+            bootstrap=bootstrap,
+            battery_profile=profile.default_battery_profile,
+        ),
+        options=build_entry_options(name="Front Door", lock_model="M532"),
+    )
+    return AirbnkLockRuntime(hass, entry, bootstrap)
+
+
+def _m532_advert(
+    *,
+    lock_events: int,
+    flags: int,
+    voltage: float,
+    battery_flags: int = 0x00,
+    observed_at: float | None = None,
+) -> SimpleNamespace:
+    payload = bytearray(
+        build_advertisement_payload(
+            serial_fragment="M532LOCK0",
+            board_model=21,
+            firmware_version=(1, 1, 2),
+            lock_events=lock_events,
+            voltage=voltage,
+            battery_flags=battery_flags,
+        )
+    )
+    payload[-2] = flags
+    return SimpleNamespace(
+        time=MONOTONIC_TIME() if observed_at is None else observed_at,
+        source="local",
+        rssi=-60,
+        connectable=False,
+        advertisement=SimpleNamespace(
+            manufacturer_data={MANUFACTURER_ID_AIRBNK: bytes(payload)}
+        ),
+    )
+
+
+async def test_restart_adverts_do_not_report_jammed(hass: HomeAssistant) -> None:
+    """Issue #47: a restarting lock's placeholder adverts must not jam HA."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3208, flags=0x42, voltage=5.9), None
+    )
+    assert runtime.state.lock_state == 0
+    battery = runtime.state.battery_percent
+
+    # The lock restarts from an older saved counter with placeholder voltages.
+    for voltage in (0.0, 9.0):
+        runtime._async_handle_bluetooth_event(  # noqa: SLF001
+            _m532_advert(lock_events=3204, flags=0x62, voltage=voltage), None
+        )
+        # The position is unknown while the lock restarts, not jammed and
+        # not the last state seen before the restart.
+        assert runtime.is_jammed is False
+        assert runtime.state.lock_state is None
+        assert runtime.state.held_advert_jammed is True
+        assert runtime.state.voltage == pytest.approx(5.9)
+        assert runtime.state.battery_percent == battery
+        assert runtime.state.available is True
+    # Commands are signed with the counter, so it follows the lock.
+    assert runtime.state.lock_events == 3204
+    assert runtime.state.lock_events_regressions == 1
+    assert runtime.state.last_lock_events_regression == (3208, 3204)
+
+    # Later events continue from the restored counter and are accepted.
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3205, flags=0x52, voltage=5.9), None
+    )
+    assert runtime.state.lock_state == 1
+    assert runtime.state.lock_events == 3205
+    assert runtime.state.held_advert_jammed is False
+
+
+async def test_measured_jammed_advert_is_reported(hass: HomeAssistant) -> None:
+    """A jam with a real battery reading and a newer counter is reported."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=10, flags=0x42, voltage=5.9), None
+    )
+    for events in (11, 11):
+        runtime._async_handle_bluetooth_event(  # noqa: SLF001
+            _m532_advert(lock_events=events, flags=0x62, voltage=5.8), None
+        )
+        assert runtime.is_jammed is True
+    assert runtime.state.lock_events_regressions == 0
+
+
+async def test_measured_jam_after_counter_regression_is_reported(
+    hass: HomeAssistant,
+) -> None:
+    """A lower counter alone does not hide a jam with a real battery reading."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3208, flags=0x42, voltage=5.9), None
+    )
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3204, flags=0x62, voltage=5.8), None
+    )
+    assert runtime.is_jammed is True
+    assert runtime.state.held_advert_jammed is False
+    assert runtime.state.lock_events_regressions == 1
+
+
+async def test_placeholder_advert_keeps_confirmed_jam(hass: HomeAssistant) -> None:
+    """A confirmed jam is not downgraded to unknown by a placeholder advert."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=10, flags=0x62, voltage=5.8), None
+    )
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=11, flags=0x62, voltage=0.0), None
+    )
+    assert runtime.is_jammed is True
+    assert runtime.state.held_advert_jammed is False
+
+
+async def test_placeholder_voltage_keeps_battery_but_updates_low_flag(
+    hass: HomeAssistant,
+) -> None:
+    """Placeholder volts are dropped; the separate low-battery flag is not."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=10, flags=0x42, voltage=5.9), None
+    )
+    battery = runtime.state.battery_percent
+    assert runtime.state.is_low_battery is False
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=11, flags=0x52, voltage=9.0, battery_flags=0x10),
+        None,
+    )
+    assert runtime.state.lock_state == 1
+    assert runtime.state.voltage == pytest.approx(5.9)
+    assert runtime.state.battery_percent == battery
+    assert runtime.state.is_low_battery is True
+
+
+async def test_voltage_plausibility_survives_mis_scaled_profile(
+    hass: HomeAssistant,
+) -> None:
+    """A too-low custom profile must not discard every real reading."""
+
+    runtime = _m532_runtime(hass)
+    runtime.battery_profile = get_model_profile("B100").default_battery_profile
+    assert runtime._is_plausible_voltage(5.9)  # noqa: SLF001
+    assert runtime._is_plausible_voltage(2.8)  # noqa: SLF001
+    assert not runtime._is_plausible_voltage(9.0)  # noqa: SLF001
+    assert not runtime._is_plausible_voltage(0.0)  # noqa: SLF001
+
+
+async def test_status_response_clears_unconfirmed_jam(hass: HomeAssistant) -> None:
+    """A command reply settles the position after a restart."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3204, flags=0x62, voltage=0.0, observed_at=10.0),
+        None,
+    )
+    assert runtime.state.held_advert_jammed is True
+    runtime._apply_status_response(  # noqa: SLF001
+        parse_status_response(
+            build_status_payload(lock_events=3205, voltage=5.9, raw_state_nibble=1)
+        ),
+        observed_at=11.0,
+    )
+    assert runtime.state.held_advert_jammed is False
+    assert runtime.state.lock_state == 1
+    assert runtime.state.lock_events == 3205
+
+
+async def test_command_reply_does_not_roll_back_newer_advert(
+    hass: HomeAssistant,
+) -> None:
+    """An advert received after the reply was read wins over that reply."""
+
+    runtime = _m532_runtime(hass)
+    reply = parse_status_response(
+        build_status_payload(lock_events=100, voltage=5.9, raw_state_nibble=0)
+    )
+
+    async def send_operation(**kwargs):
+        # The reply is read at 49.0; an advert arrives at 50.0 while the
+        # client is still disconnecting.
+        kwargs["status_update_callback"](reply, "AA")
+        runtime._async_handle_bluetooth_event(  # noqa: SLF001
+            _m532_advert(lock_events=100, flags=0x52, voltage=5.9, observed_at=50.0),
+            None,
+        )
+        return SimpleNamespace(status=reply)
+
+    runtime._ble_client = SimpleNamespace(  # noqa: SLF001
+        async_send_operation=send_operation
+    )
+    with (
+        patch(
+            "custom_components.airbnk_ble.device.MONOTONIC_TIME",
+            side_effect=[49.0],
+        ),
+        patch.object(runtime, "_current_connectable_ble_device", return_value=None),
+    ):
+        await runtime._async_send_operation_once(  # noqa: SLF001
+            OPERATION_UNLOCK, OPERATION_UNLOCK
+        )
+    assert runtime.state.lock_state == 1
+    assert runtime.state.lock_events == 100
+    assert runtime.state.last_status_monotonic == 49.0
+    assert runtime.state.last_contact_monotonic == 50.0
+
+
+async def test_late_advert_with_older_counter_does_not_override_reply(
+    hass: HomeAssistant,
+) -> None:
+    """A late advert from before the command does not undo its reply."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=100, flags=0x42, voltage=5.9, observed_at=40.0),
+        None,
+    )
+    assert runtime.state.lock_state == 0
+    reply = parse_status_response(
+        build_status_payload(lock_events=101, voltage=5.9, raw_state_nibble=1)
+    )
+    # The pre-command advert is delivered again after the reply was read.
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=100, flags=0x42, voltage=5.9, observed_at=50.0),
+        None,
+    )
+    runtime._apply_status_response(  # noqa: SLF001
+        reply, observed_at=49.0, sent_lock_events=100
+    )
+    assert runtime.state.lock_state == 1
+    assert runtime.state.lock_events == 101
+    assert runtime.state.last_source == "status_response"
+    # Contact time does not move back, so an older cached advert is ignored.
+    assert runtime.state.last_contact_monotonic == 50.0
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=100, flags=0x42, voltage=5.9, observed_at=49.5),
+        None,
+    )
+    assert runtime.state.lock_state == 1
+    assert runtime.state.lock_events == 101
+    # The overridden advert's time is the retained cutoff, so replaying it
+    # from the Bluetooth cache (as a reload does) is ignored too.
+    assert runtime.state.last_status_monotonic == 50.0
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=100, flags=0x42, voltage=5.9, observed_at=50.0),
+        None,
+    )
+    assert runtime.state.lock_state == 1
+    assert runtime.state.lock_events == 101
+
+
+async def test_restart_on_signed_counter_keeps_restart_advert(
+    hass: HomeAssistant,
+) -> None:
+    """A restart advert landing on the signed counter beats the reply."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3208, flags=0x42, voltage=5.9, observed_at=40.0),
+        None,
+    )
+    reply = parse_status_response(
+        build_status_payload(lock_events=3209, voltage=5.9, raw_state_nibble=1)
+    )
+    # The lock restarts during disconnect and comes back on 3208.
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3208, flags=0x62, voltage=0.0, observed_at=50.0),
+        None,
+    )
+    assert runtime.state.held_advert_jammed is True
+    runtime._apply_status_response(  # noqa: SLF001
+        reply, observed_at=49.0, sent_lock_events=3208
+    )
+    assert runtime.state.lock_events == 3208
+    assert runtime.state.lock_state is None
+    assert runtime.state.held_advert_jammed is True
+
+
+async def test_restart_after_reply_keeps_restarted_counter(
+    hass: HomeAssistant,
+) -> None:
+    """A restart between reading the reply and disconnecting wins."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3208, flags=0x42, voltage=5.9, observed_at=40.0),
+        None,
+    )
+    reply = parse_status_response(
+        build_status_payload(lock_events=3209, voltage=5.9, raw_state_nibble=1)
+    )
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3204, flags=0x62, voltage=0.0, observed_at=50.0),
+        None,
+    )
+    runtime._apply_status_response(  # noqa: SLF001
+        reply, observed_at=49.0, sent_lock_events=3208
+    )
+    assert runtime.state.lock_events == 3204
+    assert runtime.state.lock_state is None
+    assert runtime.state.held_advert_jammed is True
+    assert runtime.state.last_status_monotonic == 49.0
+
+
+async def test_restarted_reply_beats_repeated_pre_command_advert(
+    hass: HomeAssistant,
+) -> None:
+    """A reply whose counter went back beats a repeat of the signed advert."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3208, flags=0x42, voltage=5.9, observed_at=40.0),
+        None,
+    )
+    assert runtime.state.lock_state == 0
+    reply = parse_status_response(
+        build_status_payload(lock_events=3204, voltage=5.9, raw_state_nibble=1)
+    )
+    # The advert used to sign the command is delivered again while the
+    # command disconnects, after the reply was read.
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3208, flags=0x42, voltage=5.9, observed_at=50.0),
+        None,
+    )
+    runtime._apply_status_response(  # noqa: SLF001
+        reply, observed_at=49.0, sent_lock_events=3208
+    )
+    assert runtime.state.lock_state == 1
+    assert runtime.state.lock_events == 3204
+    assert runtime.state.last_source == "status_response"
+
+
+async def test_restart_hold_follows_counter_back(hass: HomeAssistant) -> None:
+    """A counter stepping back while held is a restart, not a new event."""
+
+    runtime = _m532_runtime(hass)
+    for lock_events in (3208, 3204):
+        runtime._async_handle_bluetooth_event(  # noqa: SLF001
+            _m532_advert(lock_events=lock_events, flags=0x62, voltage=0.0), None
+        )
+        assert runtime.state.lock_state is None
+        assert runtime.state.held_advert_jammed is True
+        assert runtime.is_jammed is False
+    assert runtime.state.held_jam_lock_events == 3204
+    # A later lock event still reporting jammed is reported.
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3205, flags=0x62, voltage=0.0), None
+    )
+    assert runtime.is_jammed is True
+    assert runtime.state.held_advert_jammed is False
+
+
+async def test_reply_after_earlier_advert_reanchors_restarted_counter(
+    hass: HomeAssistant,
+) -> None:
+    """An advert seen before the reply was read does not override the reply."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3208, flags=0x42, voltage=5.9, observed_at=48.0),
+        None,
+    )
+    runtime._apply_status_response(  # noqa: SLF001
+        parse_status_response(
+            build_status_payload(lock_events=3204, voltage=5.9, raw_state_nibble=1)
+        ),
+        observed_at=49.0,
+    )
+    assert runtime.state.lock_events == 3204
+    assert runtime.state.lock_state == 1
+    assert runtime.state.lock_events_regressions == 1
+
+
+async def test_restored_jam_does_not_block_restart_hold(
+    hass: HomeAssistant,
+) -> None:
+    """A jam restored from before an HA restart is not a confirmed jam."""
+
+    runtime = _m532_runtime(hass)
+    runtime.restore_lock_state(2)
+    assert runtime.is_jammed is True
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3204, flags=0x62, voltage=9.0), None
+    )
+    assert runtime.state.lock_state is None
+    assert runtime.state.held_advert_jammed is True
+
+
+async def test_jam_reported_once_lock_events_advance(hass: HomeAssistant) -> None:
+    """A jam that persists after a new lock event is reported."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3204, flags=0x62, voltage=0.0), None
+    )
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3204, flags=0x62, voltage=9.0), None
+    )
+    assert runtime.state.lock_state is None
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3205, flags=0x62, voltage=9.0), None
+    )
+    assert runtime.is_jammed is True
+    assert runtime.state.held_advert_jammed is False
+
+
+async def test_known_placeholder_voltages_rejected_for_high_profile(
+    hass: HomeAssistant,
+) -> None:
+    """0 V and 9 V stay placeholders even when a profile allows 9 V."""
+
+    runtime = _m532_runtime(hass)
+    runtime.battery_profile = (
+        BatteryBreakpoint(6.0, 0.0),
+        BatteryBreakpoint(7.2, 100.0),
+    )
+    assert not runtime._is_plausible_voltage(9.0)  # noqa: SLF001
+    assert not runtime._is_plausible_voltage(0.0)  # noqa: SLF001
+    assert runtime._is_plausible_voltage(8.5)  # noqa: SLF001
+
+
+async def test_advert_in_same_tick_as_status_response_is_ignored(
+    hass: HomeAssistant,
+) -> None:
+    """Coarse Bluetooth timestamps can tie; the command reply wins a tie."""
+
+    runtime = _m532_runtime(hass)
+    with patch(
+        "custom_components.airbnk_ble.device.MONOTONIC_TIME", return_value=100.0
+    ):
+        runtime._apply_status_response(  # noqa: SLF001
+            parse_status_response(
+                build_status_payload(lock_events=7, voltage=5.9, raw_state_nibble=0)
+            )
+        )
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=6, flags=0x52, voltage=5.9, observed_at=100.0),
+        None,
+    )
+    assert runtime.state.lock_state == 0
+    assert runtime.state.lock_events == 7
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=8, flags=0x52, voltage=5.9, observed_at=100.5),
+        None,
+    )
+    assert runtime.state.lock_state == 1
+    assert runtime.state.lock_events == 8
+
+
+async def test_first_placeholder_jam_advert_leaves_state_unknown(
+    hass: HomeAssistant,
+) -> None:
+    """Without a previous state a placeholder jam stays unknown."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=5, flags=0x62, voltage=0.0), None
+    )
+    assert runtime.state.lock_state is None
+    assert runtime.state.voltage is None
+    assert runtime.state.battery_percent is None
+    assert runtime.state.lock_events == 5
+
+
+async def test_lock_events_wraparound_is_not_a_regression(
+    hass: HomeAssistant,
+) -> None:
+    """Counters wrap at 32 bits; a wrap is progress, not a restart."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=0xFFFFFFFF, flags=0x42, voltage=5.9), None
+    )
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=0, flags=0x62, voltage=5.9), None
+    )
+    assert runtime.state.lock_events_regressions == 0
+    assert runtime.is_jammed is True
+
+
+async def test_status_response_reanchors_lower_counter(
+    hass: HomeAssistant,
+) -> None:
+    """A command reply's counter wins even when it is lower than the last."""
+
+    runtime = _m532_runtime(hass)
+    runtime.state.lock_events = 3208
+    runtime.state.voltage = 5.9
+    status = parse_status_response(
+        build_status_payload(lock_events=3205, voltage=0.0, raw_state_nibble=2)
+    )
+    runtime._apply_status_response(status)  # noqa: SLF001
+    assert runtime.state.lock_events == 3205
+    assert runtime.state.lock_events_regressions == 1
+    # Command replies report jams directly but not placeholder voltages.
+    assert runtime.is_jammed is True
+    assert runtime.state.voltage == pytest.approx(5.9)
 
 
 @pytest.mark.parametrize("refresh_profile", [False, True])
@@ -292,7 +823,7 @@ async def test_decoding_reload_rejects_pre_command_advertisement(
     )
     entry.add_to_hass(hass)
     cached = SimpleNamespace(
-        time=monotonic() - 1,
+        time=MONOTONIC_TIME() - 1,
         rssi=-60,
         source="local",
         connectable=False,
@@ -360,7 +891,8 @@ async def test_decoding_reload_rejects_pre_command_advertisement(
                 reloaded.state.last_contact_monotonic
                 == runtime.state.last_contact_monotonic
             )
-            cached.time = monotonic()
+            # Bluetooth clock ticks are coarse; stamp the advert after the reply.
+            cached.time = reloaded.state.last_status_monotonic + 1
             fresh = bytearray(
                 build_advertisement_payload(
                     serial_fragment=bootstrap.lock_sn[:9], lock_events=6, voltage=5.8
@@ -577,7 +1109,7 @@ async def test_runtime_start_rejects_mismatched_cached_probe_device(
     )
     runtime = AirbnkLockRuntime(hass, entry, bootstrap)
     cached = SimpleNamespace(
-        time=monotonic(),
+        time=MONOTONIC_TIME(),
         connectable=True,
         device=object(),
         advertisement=SimpleNamespace(
