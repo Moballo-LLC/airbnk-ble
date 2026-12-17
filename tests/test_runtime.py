@@ -465,6 +465,24 @@ async def test_placeholder_advert_keeps_confirmed_jam(hass: HomeAssistant) -> No
     assert runtime.state.held_advert_jammed is False
 
 
+async def test_restart_replaces_confirmed_jam_with_unknown(
+    hass: HomeAssistant,
+) -> None:
+    """A restart (counter back) after a confirmed jam makes the position unknown."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3219, flags=0x62, voltage=8.99), None
+    )
+    assert runtime.is_jammed is True
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3213, flags=0x62, voltage=8.99), None
+    )
+    assert runtime.is_jammed is False
+    assert runtime.state.lock_state is None
+    assert runtime.state.held_advert_jammed is True
+
+
 async def test_placeholder_voltage_keeps_battery_but_updates_low_flag(
     hass: HomeAssistant,
 ) -> None:

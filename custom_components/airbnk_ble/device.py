@@ -657,14 +657,14 @@ class AirbnkLockRuntime:
             )
         )
         # Restart evidence starts a hold only when none is active, so a later
-        # lock event that still reports jammed ends the hold.
+        # lock event that still reports jammed ends the hold. A confirmed jam
+        # survives a placeholder reading, but a counter that went back means
+        # the lock restarted and no longer knows its position.
         starts_hold = not self.state.held_advert_jammed and (
-            not battery_measured or counter_regressed
+            counter_regressed or (not battery_measured and not previous_jam_confirmed)
         )
-        hold_jammed = (
-            parsed.lock_state == LOCK_STATE_JAMMED
-            and not previous_jam_confirmed
-            and (continues_hold or starts_hold)
+        hold_jammed = parsed.lock_state == LOCK_STATE_JAMMED and (
+            continues_hold or starts_hold
         )
         if hold_jammed:
             self.state.held_jam_lock_events = parsed.lock_events
