@@ -183,6 +183,9 @@ class AirbnkLockRuntime:
         # The advert payload a command in flight was signed against, and
         # whether a different advert arrived while it was in flight.
         self._in_flight_payload_hex: str | None = None
+        self._in_flight_lock_events: int | None = None
+        # Adverts seen at the signed counter when the command was sent.
+        self._in_flight_signed_payloads: frozenset[str] = frozenset()
         self._advert_changed_in_flight = False
         # Held counter of a restart hold HA restored before any advert.
         self._pending_restart_hold_events: int | None = None
@@ -634,6 +637,13 @@ class AirbnkLockRuntime:
             else self.state.last_advert_payload_hex
         )
         self._in_flight_payload_hex = signed_payload_hex
+        self._in_flight_lock_events = sent_lock_events
+        self._in_flight_signed_payloads = (
+            frozenset(self._counter_payloads)
+            if signed_payload_hex is not None
+            and self._counter_payloads_events == sent_lock_events
+            else frozenset()
+        )
         self._advert_changed_in_flight = False
         try:
             try:
@@ -656,6 +666,7 @@ class AirbnkLockRuntime:
             )
         finally:
             self._in_flight_payload_hex = None
+            self._in_flight_signed_payloads = frozenset()
 
         total_elapsed = time.monotonic() - operation_started
         self._log_command_timing(
@@ -690,7 +701,9 @@ class AirbnkLockRuntime:
         superseded_until = self._superseded.get(payload_hex)
         if superseded_until is not None and observed_at <= superseded_until:
             return
-        # A copy of an advert already seen at this counter is not a change.
+        # A copy of an advert already seen at this counter is not a change,
+        # and nor is an advert past the signed counter: that is the command's
+        # own result. A restart shows at the same or a lower counter.
         seen_at_counter = (
             parsed.lock_events == self._counter_payloads_events
             and payload_hex in self._counter_payloads
@@ -699,6 +712,13 @@ class AirbnkLockRuntime:
             self._in_flight_payload_hex is not None
             and payload_hex != self._in_flight_payload_hex
             and not seen_at_counter
+            and payload_hex not in self._in_flight_signed_payloads
+            and (
+                self._in_flight_lock_events is None
+                or not self._counter_ahead(
+                    parsed.lock_events, self._in_flight_lock_events
+                )
+            )
         ):
             self._advert_changed_in_flight = True
         if parsed.lock_events != self._counter_payloads_events:
@@ -934,26 +954,35 @@ class AirbnkLockRuntime:
         )
         self.state.available = True
         self.state.reachable = True
+        self._superseded = {
+            payload: until
+            for payload, until in self._superseded.items()
+            if until >= observed_at
+        }
+        reply_regressed = False
         if not superseded:
             self._pending_restart_hold_events = None
-            self._superseded = {
-                payload: until
-                for payload, until in self._superseded.items()
-                if until >= observed_at
-            }
-            if self._note_lock_events(parsed.lock_events, source="status response"):
-                # The lock restarted, so earlier adverts can be new again.
-                self._superseded.clear()
-            elif (
-                reply_moved
-                and not self._advert_changed_in_flight
-                and signed_payload_hex is not None
-            ):
-                until = observed_at + SUPERSEDED_REPEAT_WINDOW_SECONDS
-                self._superseded[signed_payload_hex] = until
-                if self._counter_payloads_events == sent_lock_events:
-                    for payload in self._counter_payloads:
-                        self._superseded[payload] = until
+            reply_regressed = self._note_lock_events(
+                parsed.lock_events, source="status response"
+            )
+        if reply_regressed:
+            # The lock restarted, so earlier adverts can be new again.
+            self._superseded.clear()
+        elif (
+            reply_moved
+            and not self._advert_changed_in_flight
+            and signed_payload_hex is not None
+        ):
+            # Also when a newer advert (the command's own result) already
+            # superseded this reply: older copies are still from before it.
+            until = observed_at + SUPERSEDED_REPEAT_WINDOW_SECONDS
+            self._superseded[signed_payload_hex] = until
+            for payload in self._in_flight_signed_payloads:
+                self._superseded[payload] = until
+            if self._counter_payloads_events == sent_lock_events:
+                for payload in self._counter_payloads:
+                    self._superseded[payload] = until
+        if not superseded:
             self.state.lock_state = parsed.lock_state
             self.state.held_advert_jammed = False
             self.state.held_jam_lock_events = None
@@ -1022,6 +1051,14 @@ class AirbnkLockRuntime:
             source,
         )
         return True
+
+    @classmethod
+    def _counter_ahead(cls, lock_events: int, reference: int) -> bool:
+        """Return whether a counter is ahead of a reference, allowing for wrap."""
+
+        return lock_events != reference and not cls._counter_behind(
+            lock_events, reference
+        )
 
     @staticmethod
     def _counter_behind(lock_events: int, reference: int | None) -> bool:

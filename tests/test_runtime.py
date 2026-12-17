@@ -835,6 +835,48 @@ async def test_late_copy_of_restart_advert_does_not_undo_reply(
     assert runtime.state.held_advert_jammed is False
 
 
+async def test_result_advert_before_reply_keeps_repeat_protection(
+    hass: HomeAssistant,
+) -> None:
+    """The lock's own result advert, seen before the reply, is not a restart."""
+
+    runtime = _held_restart_runtime(hass)
+    signed_payload = runtime.state.last_advert_payload_hex
+    runtime._in_flight_payload_hex = signed_payload  # noqa: SLF001
+    runtime._in_flight_lock_events = 3213  # noqa: SLF001
+    runtime._in_flight_signed_payloads = frozenset(  # noqa: SLF001
+        runtime._counter_payloads  # noqa: SLF001
+    )
+    # Another proxy reports the unlocked result while the connection closes.
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3214, flags=0x42, voltage=9.28, observed_at=50.0),
+        None,
+    )
+    assert runtime._advert_changed_in_flight is False  # noqa: SLF001
+    runtime._apply_status_response(  # noqa: SLF001
+        parse_status_response(
+            build_status_payload(lock_events=3214, voltage=9.28, raw_state_nibble=0)
+        ),
+        observed_at=49.0,
+        sent_lock_events=3213,
+        signed_payload_hex=signed_payload,
+    )
+    runtime._in_flight_payload_hex = None  # noqa: SLF001
+    # A slower proxy then delivers copies of the restart adverts the command
+    # was signed against.
+    for voltage, observed_at in ((0.0, 51.0), (9.28, 52.0)):
+        runtime._async_handle_bluetooth_event(  # noqa: SLF001
+            _m532_advert(
+                lock_events=3213, flags=0x62, voltage=voltage, observed_at=observed_at
+            ),
+            None,
+        )
+    assert runtime.state.lock_events == 3214
+    assert runtime.state.lock_state == 0
+    assert runtime.state.held_advert_jammed is False
+    assert runtime.state.lock_events_regressions == 0
+
+
 async def test_reply_counter_regression_ends_markers(hass: HomeAssistant) -> None:
     """A reply showing a restart makes earlier signed adverts new again."""
 
