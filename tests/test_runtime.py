@@ -592,6 +592,8 @@ async def test_lock_entity_restore_keeps_restart_hold(
 
     runtime = _m532_runtime(hass)
     entity = lock.AirbnkBleLock(runtime)
+    # The entity is not attached to HA here; record state writes instead.
+    entity.async_write_ha_state = Mock()  # type: ignore[method-assign]
     advert = _m532_advert(lock_events=3213, flags=0x62, voltage=9.28)
     if advert_first:
         runtime._async_handle_bluetooth_event(advert, None)  # noqa: SLF001
@@ -624,6 +626,7 @@ async def test_lock_entity_restore_keeps_restart_hold(
         _m532_advert(lock_events=3214, flags=0x52, voltage=9.28), None
     )
     assert runtime.state.lock_state == 1
+    assert entity.async_write_ha_state.called
 
 
 async def test_placeholder_voltage_keeps_battery_but_updates_low_flag(
