@@ -9,7 +9,11 @@
 - After a lock restarts, keep its position unknown until it next moves,
   even once it reports its real battery voltage again. A jammed
   advertisement whose counter went back is also treated as a restart, in
-  case the 0.00 V advertisement was missed (#47).
+  case the 0.00 V advertisement was missed. Reloading the integration or
+  restarting Home Assistant keeps this, and a repeat of the advertisement
+  a command was sent against no longer undoes the command's result (#47).
+- Only the 0.00 V reading counts as restart evidence. Other out-of-range
+  readings are ignored for the battery sensors but do not hide a jam.
 
 ## 2.2.7 - 2026-12-15
 

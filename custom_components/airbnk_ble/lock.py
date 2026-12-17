@@ -69,11 +69,16 @@ class AirbnkBleLock(AirbnkBaseEntity, LockEntity, RestoreEntity):
     async def async_added_to_hass(self) -> None:
         """Restore the last known lock state until fresh BLE data arrives."""
 
-        if (
+        needs_state = (
             not self._runtime.has_advertisement
             and self._runtime.state.lock_state is None
-        ):
-            if last_state := await self.async_get_last_state():
+        )
+        if last_state := await self.async_get_last_state():
+            if last_state.attributes.get("advert_jam_unconfirmed"):
+                # The lock had restarted and its position was unknown; keep
+                # a jammed advert from the same restart from showing a jam.
+                self._runtime.restore_restart_hold()
+            elif needs_state:
                 restored_state = _lock_state_from_restored_state(last_state.state)
                 if restored_state is not None:
                     self._runtime.restore_lock_state(restored_state)

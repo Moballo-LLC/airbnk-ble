@@ -500,6 +500,132 @@ async def test_out_of_range_voltage_does_not_hide_jam(
     assert runtime.state.voltage == pytest.approx(9.0)
 
 
+def _held_restart_runtime(hass: HomeAssistant) -> AirbnkLockRuntime:
+    """Return an M532 runtime holding a restart at counter 3213."""
+
+    runtime = _m532_runtime(hass)
+    for voltage, observed_at in ((0.0, 40.0), (9.28, 41.0)):
+        runtime._async_handle_bluetooth_event(  # noqa: SLF001
+            _m532_advert(
+                lock_events=3213, flags=0x62, voltage=voltage, observed_at=observed_at
+            ),
+            None,
+        )
+    assert runtime.state.held_advert_jammed is True
+    return runtime
+
+
+async def test_reply_after_restart_beats_repeat_of_signed_advert(
+    hass: HomeAssistant,
+) -> None:
+    """A held advert repeated during disconnect does not undo the command."""
+
+    runtime = _held_restart_runtime(hass)
+    signed_payload = runtime.state.last_advert_payload_hex
+    reply = parse_status_response(
+        build_status_payload(lock_events=3214, voltage=9.28, raw_state_nibble=1)
+    )
+    # The advert the command was signed against arrives again after the
+    # reply was read.
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3213, flags=0x62, voltage=9.28, observed_at=50.0),
+        None,
+    )
+    runtime._apply_status_response(  # noqa: SLF001
+        reply,
+        observed_at=49.0,
+        sent_lock_events=3213,
+        signed_payload_hex=signed_payload,
+    )
+    assert runtime.state.lock_state == 1
+    assert runtime.state.lock_events == 3214
+    assert runtime.state.held_advert_jammed is False
+    # A later repeat of the same advert does not restart the hold either.
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3213, flags=0x62, voltage=9.28, observed_at=60.0),
+        None,
+    )
+    assert runtime.state.lock_state == 1
+    assert runtime.state.lock_events == 3214
+    # The lock's next real advert is applied.
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3215, flags=0x42, voltage=9.28, observed_at=61.0),
+        None,
+    )
+    assert runtime.state.lock_state == 0
+    assert runtime.state.lock_events == 3215
+
+
+async def test_reload_keeps_restart_hold(hass: HomeAssistant) -> None:
+    """Reloading the integration during a restart hold keeps it."""
+
+    runtime = _held_restart_runtime(hass)
+    await runtime.async_stop()
+    reloaded = AirbnkLockRuntime(hass, runtime.entry, runtime.bootstrap)
+    with (
+        patch("homeassistant.components.bluetooth.async_register_callback"),
+        patch("homeassistant.components.bluetooth.async_track_unavailable"),
+        patch(
+            "homeassistant.components.bluetooth.async_last_service_info",
+            return_value=None,
+        ),
+    ):
+        await reloaded.async_start()
+    assert reloaded.state.held_advert_jammed is True
+    assert reloaded.state.lock_state is None
+    # The cached jammed advert is replayed with a measured voltage.
+    reloaded._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3213, flags=0x62, voltage=9.28, observed_at=42.0),
+        None,
+    )
+    assert reloaded.is_jammed is False
+    assert reloaded.state.lock_state is None
+    assert reloaded.state.held_advert_jammed is True
+    await reloaded.async_stop()
+
+
+@pytest.mark.parametrize("advert_first", [False, True])
+async def test_lock_entity_restore_keeps_restart_hold(
+    hass: HomeAssistant, advert_first: bool
+) -> None:
+    """After an HA restart, a saved restart hold still hides the jam."""
+
+    runtime = _m532_runtime(hass)
+    entity = lock.AirbnkBleLock(runtime)
+    advert = _m532_advert(lock_events=3213, flags=0x62, voltage=9.28)
+    if advert_first:
+        runtime._async_handle_bluetooth_event(advert, None)  # noqa: SLF001
+        assert runtime.is_jammed is True
+
+    with (
+        patch.object(
+            entity,
+            "async_get_last_state",
+            AsyncMock(
+                return_value=State(
+                    "lock.test", "unknown", {"advert_jam_unconfirmed": True}
+                )
+            ),
+        ),
+        patch(
+            "homeassistant.helpers.entity.Entity.async_added_to_hass",
+            AsyncMock(return_value=None),
+        ),
+    ):
+        await entity.async_added_to_hass()
+
+    if not advert_first:
+        runtime._async_handle_bluetooth_event(advert, None)  # noqa: SLF001
+    assert runtime.is_jammed is False
+    assert runtime.state.lock_state is None
+    assert runtime.state.held_advert_jammed is True
+    # Once the lock moves, its state is reported normally.
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3214, flags=0x52, voltage=9.28), None
+    )
+    assert runtime.state.lock_state == 1
+
+
 async def test_placeholder_voltage_keeps_battery_but_updates_low_flag(
     hass: HomeAssistant,
 ) -> None:

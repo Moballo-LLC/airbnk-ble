@@ -168,6 +168,11 @@ class AirbnkLockRuntime:
         self._command_lock = Lock()
         self._operation: str | None = None
         self._status_observed_at: float | None = None
+        # Payload of the advert a command was signed against, once a reply
+        # moved past it. Identical repeats are dropped until another advert.
+        self._superseded_payload_hex: str | None = None
+        # Set when HA restored a restart hold before any advert arrived.
+        self._pending_restart_hold = False
         self._ble_client = AirbnkBleClient(self._ble_device_callback, name=self.name)
         self._last_known_ble_device: BLEDevice | None = None
         self._probe_task: asyncio.Task[None] | None = None
@@ -325,7 +330,27 @@ class AirbnkLockRuntime:
 
         # Retain the command state and advertised battery flag and metadata.
         # The timestamp check rejects older packets on reload.
-        if self.state.last_source == "status_response":
+        # Also retain a restart hold, so a cached jammed advert replayed on
+        # reload is not reported as a jam.
+        if self.state.held_advert_jammed:
+            self.hass.data.setdefault(DOMAIN, {})[self.entry.entry_id] = (
+                self.lock_sn,
+                AirbnkLockState(
+                    lock_events=self.state.lock_events,
+                    voltage=self.state.voltage,
+                    is_low_battery=self.state.is_low_battery,
+                    firmware_version=self.state.firmware_version,
+                    board_model=self.state.board_model,
+                    opens_clockwise=self.state.opens_clockwise,
+                    held_advert_jammed=True,
+                    held_jam_lock_events=self.state.held_jam_lock_events,
+                    lock_events_regressions=self.state.lock_events_regressions,
+                    last_lock_events_regression=(
+                        self.state.last_lock_events_regression
+                    ),
+                ),
+            )
+        elif self.state.last_source == "status_response":
             self.hass.data.setdefault(DOMAIN, {})[self.entry.entry_id] = (
                 self.lock_sn,
                 AirbnkLockState(
@@ -574,6 +599,7 @@ class AirbnkLockRuntime:
         if ble_device is not None:
             self._last_known_ble_device = ble_device
         sent_lock_events = self.state.lock_events or 0
+        signed_payload_hex = self.state.last_advert_payload_hex
         try:
             result = await self._ble_client.async_send_operation(
                 operation=wire_operation,
@@ -591,6 +617,7 @@ class AirbnkLockRuntime:
             result.status,
             observed_at=self._status_observed_at,
             sent_lock_events=sent_lock_events,
+            signed_payload_hex=signed_payload_hex,
         )
 
         total_elapsed = time.monotonic() - operation_started
@@ -619,6 +646,13 @@ class AirbnkLockRuntime:
         last_status = self.state.last_status_monotonic
         if last_status is not None and observed_at <= last_status:
             return
+
+        # A repeat of the advert a command reply already moved past still
+        # shows the lock from before the command.
+        if self._superseded_payload_hex is not None:
+            if payload_hex == self._superseded_payload_hex:
+                return
+            self._superseded_payload_hex = None
 
         previous_state = self.state.lock_state
         previous_events = self.state.lock_events
@@ -664,8 +698,11 @@ class AirbnkLockRuntime:
         # implausible readings are discarded but do not hide a jam.
         restart_reading = round(parsed.voltage * 100) in PLACEHOLDER_CENTIVOLTS
         starts_hold = not self.state.held_advert_jammed and (
-            counter_regressed or (restart_reading and not previous_jam_confirmed)
+            counter_regressed
+            or self._pending_restart_hold
+            or (restart_reading and not previous_jam_confirmed)
         )
+        self._pending_restart_hold = False
         hold_jammed = parsed.lock_state == LOCK_STATE_JAMMED and (
             continues_hold or starts_hold
         )
@@ -739,10 +776,12 @@ class AirbnkLockRuntime:
         *,
         observed_at: float | None = None,
         sent_lock_events: int | None = None,
+        signed_payload_hex: str | None = None,
     ) -> None:
         """Apply an active command response to the runtime state.
 
-        ``sent_lock_events`` is the counter the command was signed with.
+        ``sent_lock_events`` is the counter the command was signed with and
+        ``signed_payload_hex`` the advert payload it was signed against.
         """
 
         previous_state = self.state.lock_state
@@ -761,20 +800,33 @@ class AirbnkLockRuntime:
         # it went back after a restart), an advert still carrying the signed
         # counter is a repeat from before this command, so the reply wins.
         # A held restart advert (a jammed advert after the lock restarted)
-        # is never from before the command, whatever its counter.
+        # is not from before the command, whatever its counter, unless it is
+        # an exact repeat of the advert the command was signed against.
         advert_events = self.state.lock_events or 0
-        stale_advert = not self.state.held_advert_jammed and (
-            (
-                self._counter_behind(advert_events, parsed.lock_events)
-                and (
-                    sent_lock_events is None
-                    or not self._counter_behind(advert_events, sent_lock_events)
+        reply_moved = (
+            sent_lock_events is not None and parsed.lock_events != sent_lock_events
+        )
+        signed_advert_repeat = (
+            reply_moved
+            and signed_payload_hex is not None
+            and self.state.last_advert_payload_hex == signed_payload_hex
+        )
+        stale_advert = (
+            signed_advert_repeat
+            or not self.state.held_advert_jammed
+            and (
+                (
+                    self._counter_behind(advert_events, parsed.lock_events)
+                    and (
+                        sent_lock_events is None
+                        or not self._counter_behind(advert_events, sent_lock_events)
+                    )
                 )
-            )
-            or (
-                sent_lock_events is not None
-                and advert_events == sent_lock_events
-                and parsed.lock_events != sent_lock_events
+                or (
+                    sent_lock_events is not None
+                    and advert_events == sent_lock_events
+                    and parsed.lock_events != sent_lock_events
+                )
             )
         )
         overridden_advert_at = (
@@ -792,6 +844,7 @@ class AirbnkLockRuntime:
         self.state.available = True
         self.state.reachable = True
         if not superseded:
+            self._superseded_payload_hex = signed_payload_hex if reply_moved else None
             self._note_lock_events(parsed.lock_events, source="status response")
             self.state.lock_state = parsed.lock_state
             self.state.held_advert_jammed = False
@@ -899,6 +952,22 @@ class AirbnkLockRuntime:
         self.state.lock_state = lock_state
         self.state.last_source = "restored_state"
         self.state.restored = True
+
+    def restore_restart_hold(self) -> None:
+        """Keep a restart hold that HA saved before it restarted."""
+
+        if self.state.last_source == "status_response":
+            return
+        if not self.has_advertisement:
+            self._pending_restart_hold = True
+            return
+        if self.state.lock_state == LOCK_STATE_JAMMED and not (
+            self.state.held_advert_jammed
+        ):
+            self.state.lock_state = None
+            self.state.held_advert_jammed = True
+            self.state.held_jam_lock_events = self.state.lock_events
+            self._notify_callbacks()
 
     def _extract_airbnk_payload(
         self,
