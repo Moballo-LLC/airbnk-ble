@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Accept real battery readings from locks powered by three CR123A cells
+  (about 9 V), such as some M532 locks. 2.2.7 treated 9.00 V and anything
+  above 7.75 V as a restart placeholder. Only 0.00 V is now treated as a
+  placeholder, and readings up to about 12.4 V are accepted (#47).
+- After a lock restarts, keep its position unknown until it next moves,
+  even once it reports its real battery voltage again. A jammed
+  advertisement whose counter went back is also treated as a restart, in
+  case the 0.00 V advertisement was missed (#47).
+
 ## 2.2.7 - 2026-12-15
 
 - When a lock restarts it can report "jammed" with a placeholder battery

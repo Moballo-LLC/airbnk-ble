@@ -341,8 +341,10 @@ async def test_restart_adverts_do_not_report_jammed(hass: HomeAssistant) -> None
     assert runtime.state.lock_state == 0
     battery = runtime.state.battery_percent
 
-    # The lock restarts from an older saved counter with placeholder voltages.
-    for voltage in (0.0, 9.0):
+    # The lock restarts from an older saved counter with a 0.00 V
+    # placeholder, then reports its real voltage while still not knowing
+    # its position.
+    for voltage, expected_voltage in ((0.0, 5.9), (5.8, 5.8)):
         runtime._async_handle_bluetooth_event(  # noqa: SLF001
             _m532_advert(lock_events=3204, flags=0x62, voltage=voltage), None
         )
@@ -351,9 +353,10 @@ async def test_restart_adverts_do_not_report_jammed(hass: HomeAssistant) -> None
         assert runtime.is_jammed is False
         assert runtime.state.lock_state is None
         assert runtime.state.held_advert_jammed is True
-        assert runtime.state.voltage == pytest.approx(5.9)
-        assert runtime.state.battery_percent == battery
+        assert runtime.state.voltage == pytest.approx(expected_voltage)
         assert runtime.state.available is True
+        if voltage == 0.0:
+            assert runtime.state.battery_percent == battery
     # Commands are signed with the counter, so it follows the lock.
     assert runtime.state.lock_events == 3204
     assert runtime.state.lock_events_regressions == 1
@@ -383,10 +386,15 @@ async def test_measured_jammed_advert_is_reported(hass: HomeAssistant) -> None:
     assert runtime.state.lock_events_regressions == 0
 
 
-async def test_measured_jam_after_counter_regression_is_reported(
+async def test_measured_jam_after_counter_regression_is_held(
     hass: HomeAssistant,
 ) -> None:
-    """A lower counter alone does not hide a jam with a real battery reading."""
+    """A jam with a counter that went back is a restart, even when measured.
+
+    The 0.00 V advert at the start of a restart can be missed, so the
+    counter regression alone shows the restart. A jam is reported once a
+    later lock event still reports it.
+    """
 
     runtime = _m532_runtime(hass)
     runtime._async_handle_bluetooth_event(  # noqa: SLF001
@@ -395,9 +403,52 @@ async def test_measured_jam_after_counter_regression_is_reported(
     runtime._async_handle_bluetooth_event(  # noqa: SLF001
         _m532_advert(lock_events=3204, flags=0x62, voltage=5.8), None
     )
+    assert runtime.is_jammed is False
+    assert runtime.state.lock_state is None
+    assert runtime.state.held_advert_jammed is True
+    assert runtime.state.lock_events_regressions == 1
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3205, flags=0x62, voltage=5.8), None
+    )
     assert runtime.is_jammed is True
     assert runtime.state.held_advert_jammed is False
-    assert runtime.state.lock_events_regressions == 1
+
+
+async def test_three_cell_restart_sequence_from_issue_47(
+    hass: HomeAssistant,
+) -> None:
+    """Issue #47 follow-up: a 3x CR123A M532 restarting and then moving."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3219, flags=0x52, voltage=8.99), None
+    )
+    assert runtime.state.lock_state == 1
+    assert runtime.state.voltage == pytest.approx(8.99)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3213, flags=0x62, voltage=0.0), None
+    )
+    assert runtime.state.lock_state is None
+    assert runtime.state.voltage == pytest.approx(8.99)
+    # The real voltage returns, but the position is still unknown.
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3213, flags=0x62, voltage=9.28), None
+    )
+    assert runtime.is_jammed is False
+    assert runtime.state.lock_state is None
+    assert runtime.state.held_advert_jammed is True
+    assert runtime.state.voltage == pytest.approx(9.28)
+    # The next lock and unlock are reported normally.
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3214, flags=0x52, voltage=9.28), None
+    )
+    assert runtime.state.lock_state == 1
+    assert runtime.state.held_advert_jammed is False
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3215, flags=0x42, voltage=9.28), None
+    )
+    assert runtime.state.lock_state == 0
+    assert runtime.state.lock_events == 3215
 
 
 async def test_placeholder_advert_keeps_confirmed_jam(hass: HomeAssistant) -> None:
@@ -426,7 +477,7 @@ async def test_placeholder_voltage_keeps_battery_but_updates_low_flag(
     battery = runtime.state.battery_percent
     assert runtime.state.is_low_battery is False
     runtime._async_handle_bluetooth_event(  # noqa: SLF001
-        _m532_advert(lock_events=11, flags=0x52, voltage=9.0, battery_flags=0x10),
+        _m532_advert(lock_events=11, flags=0x52, voltage=0.0, battery_flags=0x10),
         None,
     )
     assert runtime.state.lock_state == 1
@@ -444,7 +495,8 @@ async def test_voltage_plausibility_survives_mis_scaled_profile(
     runtime.battery_profile = get_model_profile("B100").default_battery_profile
     assert runtime._is_plausible_voltage(5.9)  # noqa: SLF001
     assert runtime._is_plausible_voltage(2.8)  # noqa: SLF001
-    assert not runtime._is_plausible_voltage(9.0)  # noqa: SLF001
+    assert runtime._is_plausible_voltage(9.28)  # noqa: SLF001
+    assert not runtime._is_plausible_voltage(13.0)  # noqa: SLF001
     assert not runtime._is_plausible_voltage(0.0)  # noqa: SLF001
 
 
@@ -682,7 +734,7 @@ async def test_restored_jam_does_not_block_restart_hold(
     runtime.restore_lock_state(2)
     assert runtime.is_jammed is True
     runtime._async_handle_bluetooth_event(  # noqa: SLF001
-        _m532_advert(lock_events=3204, flags=0x62, voltage=9.0), None
+        _m532_advert(lock_events=3204, flags=0x62, voltage=0.0), None
     )
     assert runtime.state.lock_state is None
     assert runtime.state.held_advert_jammed is True
@@ -706,19 +758,22 @@ async def test_jam_reported_once_lock_events_advance(hass: HomeAssistant) -> Non
     assert runtime.state.held_advert_jammed is False
 
 
-async def test_known_placeholder_voltages_rejected_for_high_profile(
+async def test_three_cell_voltages_are_measured(
     hass: HomeAssistant,
 ) -> None:
-    """0 V and 9 V stay placeholders even when a profile allows 9 V."""
+    """3x CR123A readings around 9 V are real, whatever the profile says."""
 
     runtime = _m532_runtime(hass)
-    runtime.battery_profile = (
-        BatteryBreakpoint(6.0, 0.0),
-        BatteryBreakpoint(7.2, 100.0),
-    )
-    assert not runtime._is_plausible_voltage(9.0)  # noqa: SLF001
+    for voltage in (8.97, 8.99, 9.0, 9.28, 9.9):
+        assert runtime._is_plausible_voltage(voltage)  # noqa: SLF001
     assert not runtime._is_plausible_voltage(0.0)  # noqa: SLF001
-    assert runtime._is_plausible_voltage(8.5)  # noqa: SLF001
+    assert not runtime._is_plausible_voltage(13.0)  # noqa: SLF001
+    runtime.battery_profile = (
+        BatteryBreakpoint(7.5, 0.0),
+        BatteryBreakpoint(9.3, 100.0),
+    )
+    assert runtime._is_plausible_voltage(9.28)  # noqa: SLF001
+    assert not runtime._is_plausible_voltage(0.0)  # noqa: SLF001
 
 
 async def test_advert_in_same_tick_as_status_response_is_ignored(

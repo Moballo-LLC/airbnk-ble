@@ -71,16 +71,16 @@ CONNECTIVITY_PROBE_TIMEOUT_SECONDS = 10.0
 COMMAND_RETRY_DELAY_SECONDS = 0.5
 # Lock event counters are unsigned 32-bit values.
 LOCK_EVENTS_MODULUS = 1 << 32
-# Readings this far above full voltage are not real measurements. Locks
-# have been seen reporting 9.00 V while restarting.
+# Readings this far above full voltage are not real measurements.
 MAX_PLAUSIBLE_VOLTAGE_FACTOR = 1.25
 # Raw voltage values (in 10 mV units) that locks have been seen sending
-# while restarting, before they measure the battery: 0.00 V and 9.00 V.
-PLACEHOLDER_CENTIVOLTS = frozenset({0, 900})
-# Full voltage of the highest built-in battery profile. The plausibility
-# ceiling never drops below this, so a mis-scaled custom profile cannot
-# discard every real reading.
-MIN_PLAUSIBLE_FULL_VOLTAGE = 6.2
+# while restarting, before they measure the battery: 0.00 V.
+PLACEHOLDER_CENTIVOLTS = frozenset({0})
+# Full voltage of the highest battery pack seen in these locks: three fresh
+# CR123A cells (about 3.3 V each) in some M532 locks. The plausibility
+# ceiling never drops below this, so a battery profile that does not match
+# the installed pack cannot discard every real reading.
+MIN_PLAUSIBLE_FULL_VOLTAGE = 9.9
 
 
 @dataclass(slots=True)
@@ -624,43 +624,51 @@ class AirbnkLockRuntime:
         previous_events = self.state.lock_events
         previous_flags = self.state.advert_state_flags
         previous_available = self.state.available
-        self._note_lock_events(parsed.lock_events, source="advertisement")
+        counter_regressed = self._note_lock_events(
+            parsed.lock_events, source="advertisement"
+        )
         battery_measured = self._is_plausible_voltage(parsed.voltage)
         self.state.last_advert_monotonic = observed_at
         self.state.last_contact_monotonic = observed_at
         self.state.available = not self._has_stale_contact()
         if self.state.available:
             self.state.reachable = True
-        # A lock that is still starting up advertises "jammed" (position
-        # unknown) together with placeholder battery readings. Report the
-        # position as unknown rather than jammed until a measured advert, a
-        # command reply, or a later lock event still reporting jammed says
-        # otherwise. A confirmed jam stays; a jam restored from before a
-        # Home Assistant restart is not treated as confirmed. A restarting
-        # lock can also step its counter back while held; that is not a
-        # later lock event, so the hold follows the lower counter.
+        # A lock that has just restarted advertises "jammed" (position
+        # unknown) until it next moves the bolt. A restart shows as a jammed
+        # advert with a placeholder battery reading or with a counter that
+        # went back. Report the position as unknown rather than jammed until
+        # a later lock event still reports jammed, a command reply, or a
+        # different state. Measured battery readings after the restart do
+        # not end this, because the lock still does not know its position. A
+        # confirmed jam stays; a jam restored from before a Home Assistant
+        # restart is not treated as confirmed. A restarting lock can also
+        # step its counter back while held; that is not a later lock event,
+        # so the hold follows the lower counter.
         previous_jam_confirmed = (
             previous_state == LOCK_STATE_JAMMED and not self.state.restored
         )
         held_events = self.state.held_jam_lock_events
+        continues_hold = (
+            self.state.held_advert_jammed
+            and held_events is not None
+            and (
+                parsed.lock_events == held_events
+                or self._counter_behind(parsed.lock_events, held_events)
+            )
+        )
+        restart_evidence = not battery_measured or counter_regressed
         hold_jammed = (
             parsed.lock_state == LOCK_STATE_JAMMED
             and not previous_jam_confirmed
-            and not battery_measured
-            and (
-                not self.state.held_advert_jammed
-                or held_events is None
-                or parsed.lock_events == held_events
-                or self._counter_behind(parsed.lock_events, held_events)
-            )
+            and (continues_hold or restart_evidence)
         )
         if hold_jammed:
             self.state.held_jam_lock_events = parsed.lock_events
             if not self.state.held_advert_jammed:
                 _LOGGER.warning(
-                    "Airbnk lock %s reports jammed with a placeholder battery "
-                    "reading (raw=0x%02X events=%s voltage=%.2f); it appears to "
-                    "be restarting, so its position is unknown",
+                    "Airbnk lock %s reports jammed right after it appears to "
+                    "have restarted (raw=0x%02X events=%s voltage=%.2f), so "
+                    "its position is unknown",
                     self.address,
                     parsed.state_flags,
                     parsed.lock_events,
@@ -745,7 +753,7 @@ class AirbnkLockRuntime:
         # When the reply's counter differs from the signed one (for example
         # it went back after a restart), an advert still carrying the signed
         # counter is a repeat from before this command, so the reply wins.
-        # A held restart advert (jammed with a placeholder battery reading)
+        # A held restart advert (a jammed advert after the lock restarted)
         # is never from before the command, whatever its counter.
         advert_events = self.state.lock_events or 0
         stale_advert = not self.state.held_advert_jammed and (
