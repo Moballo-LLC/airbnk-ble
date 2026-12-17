@@ -656,11 +656,15 @@ class AirbnkLockRuntime:
                 or self._counter_behind(parsed.lock_events, held_events)
             )
         )
-        restart_evidence = not battery_measured or counter_regressed
+        # Restart evidence starts a hold only when none is active, so a later
+        # lock event that still reports jammed ends the hold.
+        starts_hold = not self.state.held_advert_jammed and (
+            not battery_measured or counter_regressed
+        )
         hold_jammed = (
             parsed.lock_state == LOCK_STATE_JAMMED
             and not previous_jam_confirmed
-            and (continues_hold or restart_evidence)
+            and (continues_hold or starts_hold)
         )
         if hold_jammed:
             self.state.held_jam_lock_events = parsed.lock_events
