@@ -483,6 +483,23 @@ async def test_restart_replaces_confirmed_jam_with_unknown(
     assert runtime.state.held_advert_jammed is True
 
 
+async def test_out_of_range_voltage_does_not_hide_jam(
+    hass: HomeAssistant,
+) -> None:
+    """Only the 0.00 V restart reading holds a jam; other bad volts do not."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=10, flags=0x42, voltage=9.0), None
+    )
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=11, flags=0x62, voltage=13.0), None
+    )
+    assert runtime.is_jammed is True
+    assert runtime.state.held_advert_jammed is False
+    assert runtime.state.voltage == pytest.approx(9.0)
+
+
 async def test_placeholder_voltage_keeps_battery_but_updates_low_flag(
     hass: HomeAssistant,
 ) -> None:

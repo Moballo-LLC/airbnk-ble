@@ -660,8 +660,11 @@ class AirbnkLockRuntime:
         # lock event that still reports jammed ends the hold. A confirmed jam
         # survives a placeholder reading, but a counter that went back means
         # the lock restarted and no longer knows its position.
+        # Only the 0.00 V restart sentinel counts as evidence; other
+        # implausible readings are discarded but do not hide a jam.
+        restart_reading = round(parsed.voltage * 100) in PLACEHOLDER_CENTIVOLTS
         starts_hold = not self.state.held_advert_jammed and (
-            counter_regressed or (not battery_measured and not previous_jam_confirmed)
+            counter_regressed or (restart_reading and not previous_jam_confirmed)
         )
         hold_jammed = parsed.lock_state == LOCK_STATE_JAMMED and (
             continues_hold or starts_hold
