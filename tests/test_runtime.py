@@ -540,13 +540,15 @@ async def test_reply_after_restart_beats_repeat_of_signed_advert(
     assert runtime.state.lock_state == 1
     assert runtime.state.lock_events == 3214
     assert runtime.state.held_advert_jammed is False
-    # A later repeat of the same advert does not restart the hold either.
+    # A later repeat of the same advert does not restart the hold either,
+    # and it becomes the cutoff so a reload cannot replay it.
     runtime._async_handle_bluetooth_event(  # noqa: SLF001
         _m532_advert(lock_events=3213, flags=0x62, voltage=9.28, observed_at=60.0),
         None,
     )
     assert runtime.state.lock_state == 1
     assert runtime.state.lock_events == 3214
+    assert runtime.state.last_status_monotonic == 60.0
     # The lock's next real advert is applied.
     runtime._async_handle_bluetooth_event(  # noqa: SLF001
         _m532_advert(lock_events=3215, flags=0x42, voltage=9.28, observed_at=61.0),
@@ -554,6 +556,78 @@ async def test_reply_after_restart_beats_repeat_of_signed_advert(
     )
     assert runtime.state.lock_state == 0
     assert runtime.state.lock_events == 3215
+
+
+async def test_signed_advert_repeat_window_expires(hass: HomeAssistant) -> None:
+    """Long after the reply, an identical advert is a new restart."""
+
+    runtime = _held_restart_runtime(hass)
+    signed_payload = runtime.state.last_advert_payload_hex
+    runtime._apply_status_response(  # noqa: SLF001
+        parse_status_response(
+            build_status_payload(lock_events=3214, voltage=9.28, raw_state_nibble=1)
+        ),
+        observed_at=49.0,
+        sent_lock_events=3213,
+        signed_payload_hex=signed_payload,
+    )
+    assert runtime.state.lock_events == 3214
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3213, flags=0x62, voltage=9.28, observed_at=120.0),
+        None,
+    )
+    assert runtime.state.lock_events == 3213
+    assert runtime.state.lock_state is None
+    assert runtime.state.held_advert_jammed is True
+
+
+async def test_restart_during_command_is_not_a_signed_repeat(
+    hass: HomeAssistant,
+) -> None:
+    """A restart while a command is in flight wins over its reply."""
+
+    runtime = _held_restart_runtime(hass)
+    signed_payload = runtime.state.last_advert_payload_hex
+    runtime._in_flight_payload_hex = signed_payload  # noqa: SLF001
+    # The lock restarts during disconnect: 0.00 V, then the same advert the
+    # command was signed against.
+    for voltage, observed_at in ((0.0, 50.0), (9.28, 51.0)):
+        runtime._async_handle_bluetooth_event(  # noqa: SLF001
+            _m532_advert(
+                lock_events=3213, flags=0x62, voltage=voltage, observed_at=observed_at
+            ),
+            None,
+        )
+    runtime._apply_status_response(  # noqa: SLF001
+        parse_status_response(
+            build_status_payload(lock_events=3214, voltage=9.28, raw_state_nibble=1)
+        ),
+        observed_at=49.0,
+        sent_lock_events=3213,
+        signed_payload_hex=signed_payload,
+    )
+    assert runtime.state.lock_events == 3213
+    assert runtime.state.lock_state is None
+    assert runtime.state.held_advert_jammed is True
+
+
+async def test_reply_clears_pending_restored_hold(hass: HomeAssistant) -> None:
+    """A command reply settles the state, so a restored hold is dropped."""
+
+    runtime = _m532_runtime(hass)
+    runtime.restore_restart_hold(3215)
+    runtime._apply_status_response(  # noqa: SLF001
+        parse_status_response(
+            build_status_payload(lock_events=3214, voltage=9.28, raw_state_nibble=1)
+        ),
+        observed_at=49.0,
+    )
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3214, flags=0x62, voltage=9.28, observed_at=50.0),
+        None,
+    )
+    assert runtime.is_jammed is True
+    assert runtime.state.held_advert_jammed is False
 
 
 async def test_reload_keeps_restart_hold(hass: HomeAssistant) -> None:
@@ -584,17 +658,23 @@ async def test_reload_keeps_restart_hold(hass: HomeAssistant) -> None:
     await reloaded.async_stop()
 
 
-@pytest.mark.parametrize("advert_first", [False, True])
+@pytest.mark.parametrize(
+    ("advert_first", "advert_events"),
+    [(False, 3213), (True, 3213), (False, 3216), (True, 3216)],
+)
 async def test_lock_entity_restore_keeps_restart_hold(
-    hass: HomeAssistant, advert_first: bool
+    hass: HomeAssistant, advert_first: bool, advert_events: int
 ) -> None:
-    """After an HA restart, a saved restart hold still hides the jam."""
+    """After an HA restart, a saved hold hides the same restart's jam only.
+
+    A jam at a later counter happened after the lock moved, so it is shown.
+    """
 
     runtime = _m532_runtime(hass)
     entity = lock.AirbnkBleLock(runtime)
     # The entity is not attached to HA here; record state writes instead.
     entity.async_write_ha_state = Mock()  # type: ignore[method-assign]
-    advert = _m532_advert(lock_events=3213, flags=0x62, voltage=9.28)
+    advert = _m532_advert(lock_events=advert_events, flags=0x62, voltage=9.28)
     if advert_first:
         runtime._async_handle_bluetooth_event(advert, None)  # noqa: SLF001
         assert runtime.is_jammed is True
@@ -605,7 +685,12 @@ async def test_lock_entity_restore_keeps_restart_hold(
             "async_get_last_state",
             AsyncMock(
                 return_value=State(
-                    "lock.test", "unknown", {"advert_jam_unconfirmed": True}
+                    "lock.test",
+                    "unknown",
+                    {
+                        "advert_jam_unconfirmed": True,
+                        "advert_jam_held_lock_events": 3213,
+                    },
                 )
             ),
         ),
@@ -618,6 +703,10 @@ async def test_lock_entity_restore_keeps_restart_hold(
 
     if not advert_first:
         runtime._async_handle_bluetooth_event(advert, None)  # noqa: SLF001
+    if advert_events == 3216:
+        assert runtime.is_jammed is True
+        assert runtime.state.held_advert_jammed is False
+        return
     assert runtime.is_jammed is False
     assert runtime.state.lock_state is None
     assert runtime.state.held_advert_jammed is True

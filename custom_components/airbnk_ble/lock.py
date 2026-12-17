@@ -74,10 +74,13 @@ class AirbnkBleLock(AirbnkBaseEntity, LockEntity, RestoreEntity):
             and self._runtime.state.lock_state is None
         )
         if last_state := await self.async_get_last_state():
-            if last_state.attributes.get("advert_jam_unconfirmed"):
+            held_events = last_state.attributes.get("advert_jam_held_lock_events")
+            if last_state.attributes.get("advert_jam_unconfirmed") and isinstance(
+                held_events, int
+            ):
                 # The lock had restarted and its position was unknown; keep
                 # a jammed advert from the same restart from showing a jam.
-                self._runtime.restore_restart_hold()
+                self._runtime.restore_restart_hold(held_events)
             elif needs_state:
                 restored_state = _lock_state_from_restored_state(last_state.state)
                 if restored_state is not None:
@@ -153,6 +156,10 @@ class AirbnkBleLock(AirbnkBaseEntity, LockEntity, RestoreEntity):
         if self._runtime.state.held_advert_jammed:
             # The advert says jammed, but the lock looks like it is restarting.
             attrs["advert_jam_unconfirmed"] = True
+            if self._runtime.state.held_jam_lock_events is not None:
+                attrs["advert_jam_held_lock_events"] = (
+                    self._runtime.state.held_jam_lock_events
+                )
         if self._runtime.state.advert_battery_flags is not None:
             attrs["advert_battery_flags_hex"] = (
                 f"0x{self._runtime.state.advert_battery_flags:02X}"
