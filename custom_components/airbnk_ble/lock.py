@@ -8,7 +8,11 @@ from homeassistant.components.lock import LockEntity, LockEntityFeature, LockSta
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.helpers.restore_state import (
+    ExtraStoredData,
+    RestoredExtraData,
+    RestoreEntity,
+)
 
 from .const import (
     LOCK_STATE_JAMMED,
@@ -18,6 +22,9 @@ from .const import (
     OPERATION_UNLOCK,
 )
 from .entity import AirbnkBaseEntity
+
+# Extra restore data key for the counter of an unresolved restart hold.
+_RESTART_HOLD_KEY = "restart_hold_lock_events"
 
 _LOCK_ICON_FAMILY = {
     "locked": "mdi:lock-outline",
@@ -73,19 +80,30 @@ class AirbnkBleLock(AirbnkBaseEntity, LockEntity, RestoreEntity):
             not self._runtime.has_advertisement
             and self._runtime.state.lock_state is None
         )
-        if last_state := await self.async_get_last_state():
-            held_events = last_state.attributes.get("advert_jam_held_lock_events")
-            if last_state.attributes.get("advert_jam_unconfirmed") and isinstance(
-                held_events, int
-            ):
-                # The lock had restarted and its position was unknown; keep
-                # a jammed advert from the same restart from showing a jam.
-                self._runtime.restore_restart_hold(held_events)
-            elif needs_state:
-                restored_state = _lock_state_from_restored_state(last_state.state)
-                if restored_state is not None:
-                    self._runtime.restore_lock_state(restored_state)
+        held_events = None
+        # Extra data is saved even while the entity is unavailable.
+        if extra_data := await self.async_get_last_extra_data():
+            value = extra_data.as_dict().get(_RESTART_HOLD_KEY)
+            if isinstance(value, int) and not isinstance(value, bool):
+                held_events = value
+        if held_events is not None:
+            # The lock had restarted and its position was unknown; keep a
+            # jammed advert from the same restart from showing a jam.
+            self._runtime.restore_restart_hold(held_events)
+        elif needs_state and (last_state := await self.async_get_last_state()):
+            restored_state = _lock_state_from_restored_state(last_state.state)
+            if restored_state is not None:
+                self._runtime.restore_lock_state(restored_state)
         await super().async_added_to_hass()
+
+    @property
+    def extra_restore_state_data(self) -> ExtraStoredData | None:
+        """Save an unresolved restart hold across HA restarts and reloads."""
+
+        held_events = self._runtime.restart_hold_lock_events
+        if held_events is None:
+            return None
+        return RestoredExtraData({_RESTART_HOLD_KEY: held_events})
 
     @property
     def available(self) -> bool:

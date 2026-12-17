@@ -181,6 +181,9 @@ class AirbnkLockRuntime:
         self._advert_changed_in_flight = False
         # Held counter of a restart hold HA restored before any advert.
         self._pending_restart_hold_events: int | None = None
+        # Counter of the first advert since start, to tell whether the lock
+        # has moved since then.
+        self._first_advert_events: int | None = None
         self._ble_client = AirbnkBleClient(self._ble_device_callback, name=self.name)
         self._last_known_ble_device: BLEDevice | None = None
         self._probe_task: asyncio.Task[None] | None = None
@@ -264,14 +267,18 @@ class AirbnkLockRuntime:
         # Restore the command timestamp first so the normal age check applies.
         saved = self.hass.data.get(DOMAIN, {}).pop(self.entry.entry_id, None)
         if saved is not None and saved[0] == self.lock_sn:
-            self.state = saved[1]
-            # A bootstrap refresh may have changed the battery profile.
-            if self.state.voltage is not None:
-                self.state.battery_percent = calculate_battery_percentage(
-                    self.state.voltage, self.battery_profile
-                )
-            self.state.available = not self._has_stale_contact()
-            self.state.reachable = self.state.available
+            saved_state, saved_marker = saved[1], saved[2]
+            if saved_marker is not None:
+                self._superseded_payload_hex, self._superseded_until = saved_marker
+            if saved_state is not None:
+                self.state = saved_state
+                # A bootstrap refresh may have changed the battery profile.
+                if self.state.voltage is not None:
+                    self.state.battery_percent = calculate_battery_percentage(
+                        self.state.voltage, self.battery_profile
+                    )
+                self.state.available = not self._has_stale_contact()
+                self.state.reachable = self.state.available
 
         self._unsub_ble_callback = bluetooth.async_register_callback(
             self.hass,
@@ -339,46 +346,54 @@ class AirbnkLockRuntime:
         # Retain the command state and advertised battery flag and metadata.
         # The timestamp check rejects older packets on reload.
         # Also retain a restart hold, so a cached jammed advert replayed on
-        # reload is not reported as a jam.
+        # reload is not reported as a jam, and the marker for repeats of a
+        # superseded advert, so a cached or delayed repeat cannot undo a
+        # command reply.
+        retained: AirbnkLockState | None = None
         if self.state.held_advert_jammed:
-            self.hass.data.setdefault(DOMAIN, {})[self.entry.entry_id] = (
-                self.lock_sn,
-                AirbnkLockState(
-                    lock_events=self.state.lock_events,
-                    voltage=self.state.voltage,
-                    is_low_battery=self.state.is_low_battery,
-                    firmware_version=self.state.firmware_version,
-                    board_model=self.state.board_model,
-                    opens_clockwise=self.state.opens_clockwise,
-                    held_advert_jammed=True,
-                    held_jam_lock_events=self.state.held_jam_lock_events,
-                    last_contact_monotonic=self.state.last_contact_monotonic,
-                    last_status_monotonic=self.state.last_status_monotonic,
-                    lock_events_regressions=self.state.lock_events_regressions,
-                    last_lock_events_regression=(
-                        self.state.last_lock_events_regression
-                    ),
-                ),
+            retained = AirbnkLockState(
+                lock_events=self.state.lock_events,
+                voltage=self.state.voltage,
+                is_low_battery=self.state.is_low_battery,
+                firmware_version=self.state.firmware_version,
+                board_model=self.state.board_model,
+                opens_clockwise=self.state.opens_clockwise,
+                held_advert_jammed=True,
+                held_jam_lock_events=self.state.held_jam_lock_events,
+                last_advert_monotonic=self.state.last_advert_monotonic,
+                last_advert_payload_hex=self.state.last_advert_payload_hex,
+                last_source=self.state.last_source,
+                last_contact_monotonic=self.state.last_contact_monotonic,
+                last_status_monotonic=self.state.last_status_monotonic,
+                lock_events_regressions=self.state.lock_events_regressions,
+                last_lock_events_regression=(self.state.last_lock_events_regression),
             )
         elif self.state.last_source == "status_response":
+            retained = AirbnkLockState(
+                lock_state=self.state.lock_state,
+                lock_events=self.state.lock_events,
+                voltage=self.state.voltage,
+                is_low_battery=self.state.is_low_battery,
+                firmware_version=self.state.firmware_version,
+                board_model=self.state.board_model,
+                opens_clockwise=self.state.opens_clockwise,
+                last_contact_monotonic=self.state.last_contact_monotonic,
+                last_status_monotonic=self.state.last_status_monotonic,
+                lock_events_regressions=self.state.lock_events_regressions,
+                last_lock_events_regression=(self.state.last_lock_events_regression),
+                last_source="status_response",
+            )
+        marker = (
+            (self._superseded_payload_hex, self._superseded_until)
+            if self._superseded_payload_hex is not None
+            and self._superseded_until is not None
+            else None
+        )
+        if retained is not None or marker is not None:
             self.hass.data.setdefault(DOMAIN, {})[self.entry.entry_id] = (
                 self.lock_sn,
-                AirbnkLockState(
-                    lock_state=self.state.lock_state,
-                    lock_events=self.state.lock_events,
-                    voltage=self.state.voltage,
-                    is_low_battery=self.state.is_low_battery,
-                    firmware_version=self.state.firmware_version,
-                    board_model=self.state.board_model,
-                    opens_clockwise=self.state.opens_clockwise,
-                    last_contact_monotonic=self.state.last_contact_monotonic,
-                    last_status_monotonic=self.state.last_status_monotonic,
-                    lock_events_regressions=self.state.lock_events_regressions,
-                    last_lock_events_regression=(
-                        self.state.last_lock_events_regression
-                    ),
-                    last_source="status_response",
-                ),
+                retained,
+                marker,
             )
         if self._unsub_ble_callback is not None:
             self._unsub_ble_callback()
@@ -609,24 +624,28 @@ class AirbnkLockRuntime:
         if ble_device is not None:
             self._last_known_ble_device = ble_device
         sent_lock_events = self.state.lock_events or 0
-        signed_payload_hex = self.state.last_advert_payload_hex
+        # The command is signed against the latest advert only while that
+        # advert is the source of the counter; after a reply it is not.
+        signed_payload_hex = (
+            None
+            if self.state.last_source == "status_response"
+            else self.state.last_advert_payload_hex
+        )
         self._in_flight_payload_hex = signed_payload_hex
         self._advert_changed_in_flight = False
         try:
-            result = await self._ble_client.async_send_operation(
-                operation=wire_operation,
-                current_lock_events=sent_lock_events,
-                bootstrap=self.bootstrap,
-                command_timeout=float(self.command_timeout),
-                status_update_callback=lambda parsed, payload_hex: (
-                    self._remember_status_debug(parsed, payload_hex=payload_hex)
-                ),
-            )
-        except Exception as err:
-            self._in_flight_payload_hex = None
-            raise HomeAssistantError(str(err)) from err
-
-        try:
+            try:
+                result = await self._ble_client.async_send_operation(
+                    operation=wire_operation,
+                    current_lock_events=sent_lock_events,
+                    bootstrap=self.bootstrap,
+                    command_timeout=float(self.command_timeout),
+                    status_update_callback=lambda parsed, payload_hex: (
+                        self._remember_status_debug(parsed, payload_hex=payload_hex)
+                    ),
+                )
+            except Exception as err:
+                raise HomeAssistantError(str(err)) from err
             self._apply_status_response(
                 result.status,
                 observed_at=self._status_observed_at,
@@ -664,18 +683,15 @@ class AirbnkLockRuntime:
             return
 
         # A repeat of the advert a command reply already moved past, shortly
-        # after the reply, still shows the lock from before the command.
-        # Advance the cutoff so a reload cannot replay it from the cache.
-        if self._superseded_payload_hex is not None:
-            if (
-                payload_hex == self._superseded_payload_hex
-                and self._superseded_until is not None
-                and observed_at <= self._superseded_until
-            ):
-                self.state.last_status_monotonic = observed_at
-                return
-            self._superseded_payload_hex = None
-            self._superseded_until = None
+        # after the reply, still shows the lock from before the command, even
+        # after other adverts (a delayed copy from another receiver).
+        if (
+            self._superseded_payload_hex is not None
+            and payload_hex == self._superseded_payload_hex
+            and self._superseded_until is not None
+            and observed_at <= self._superseded_until
+        ):
+            return
         if (
             self._in_flight_payload_hex is not None
             and payload_hex != self._in_flight_payload_hex
@@ -689,6 +705,8 @@ class AirbnkLockRuntime:
         counter_regressed = self._note_lock_events(
             parsed.lock_events, source="advertisement"
         )
+        if self._first_advert_events is None:
+            self._first_advert_events = parsed.lock_events
         battery_measured = self._is_plausible_voltage(parsed.voltage)
         self.state.last_advert_monotonic = observed_at
         self.state.last_contact_monotonic = observed_at
@@ -727,15 +745,22 @@ class AirbnkLockRuntime:
         restart_reading = round(parsed.voltage * 100) in PLACEHOLDER_CENTIVOLTS
         # A hold HA saved before it restarted resumes only at the same or a
         # lower counter, so a jam after a later lock event is reported.
+        # A saved hold the lock has since moved past ends like a live one, so
+        # restart evidence then does not start a new hold either.
         pending_events = self._pending_restart_hold_events
         restores_hold = pending_events is not None and (
             parsed.lock_events == pending_events
             or self._counter_behind(parsed.lock_events, pending_events)
         )
-        starts_hold = not self.state.held_advert_jammed and (
-            counter_regressed
-            or restores_hold
-            or (restart_reading and not previous_jam_confirmed)
+        hold_ended = pending_events is not None and not restores_hold
+        starts_hold = (
+            not self.state.held_advert_jammed
+            and not hold_ended
+            and (
+                counter_regressed
+                or restores_hold
+                or (restart_reading and not previous_jam_confirmed)
+            )
         )
         self._pending_restart_hold_events = None
         hold_jammed = parsed.lock_state == LOCK_STATE_JAMMED and (
@@ -997,12 +1022,21 @@ class AirbnkLockRuntime:
         self.state.last_source = "restored_state"
         self.state.restored = True
 
+    @property
+    def restart_hold_lock_events(self) -> int | None:
+        """Return the counter of an active or restored restart hold."""
+
+        if self.state.held_advert_jammed:
+            return self.state.held_jam_lock_events
+        return self._pending_restart_hold_events
+
     @callback
     def restore_restart_hold(self, held_lock_events: int) -> None:
         """Keep a restart hold that HA saved before it restarted.
 
         It resumes only at the saved counter or a lower one, so a jam
-        reported after a later lock event is not hidden.
+        reported after a later lock event is not hidden. A jam reported after
+        the lock moved since this runtime started is not hidden either.
         """
 
         if self.state.last_source == "status_response":
@@ -1015,6 +1049,7 @@ class AirbnkLockRuntime:
             self.state.lock_state == LOCK_STATE_JAMMED
             and not self.state.held_advert_jammed
             and current_events is not None
+            and current_events == self._first_advert_events
             and (
                 current_events == held_lock_events
                 or self._counter_behind(current_events, held_lock_events)
