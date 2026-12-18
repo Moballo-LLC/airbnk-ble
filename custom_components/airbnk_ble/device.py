@@ -279,9 +279,14 @@ class AirbnkLockRuntime:
         # Restore the command timestamp first so the normal age check applies.
         saved = self.hass.data.get(DOMAIN, {}).pop(self.entry.entry_id, None)
         if saved is not None and saved[0] == self.lock_sn:
-            saved_state, saved_marker = saved[1], saved[2]
+            saved_state, saved_marker, saved_extra = saved[1], saved[2], saved[3]
             if saved_marker:
                 self._superseded.update(saved_marker)
+            self._replay_cutoff = saved_extra.get("replay_cutoff")
+            counter_payloads = saved_extra.get("counter_payloads")
+            if counter_payloads is not None:
+                self._counter_payloads_events = counter_payloads[0]
+                self._counter_payloads = set(counter_payloads[1])
             if saved_state is not None:
                 self.state = saved_state
                 # A bootstrap refresh may have changed the battery profile.
@@ -414,6 +419,16 @@ class AirbnkLockRuntime:
                 self.lock_sn,
                 retained,
                 dict(self._superseded),
+                {
+                    "replay_cutoff": replay_cutoff,
+                    # Adverts seen at the counter, so the next command is
+                    # protected against their delayed copies.
+                    "counter_payloads": (
+                        (self._counter_payloads_events, set(self._counter_payloads))
+                        if self._counter_payloads_events is not None
+                        else None
+                    ),
+                },
             )
         if self._unsub_ble_callback is not None:
             self._unsub_ble_callback()
@@ -655,8 +670,7 @@ class AirbnkLockRuntime:
         self._in_flight_lock_events = sent_lock_events
         self._in_flight_signed_payloads = (
             frozenset(self._counter_payloads)
-            if signed_payload_hex is not None
-            and self._counter_payloads_events == sent_lock_events
+            if self._counter_payloads_events == sent_lock_events
             else frozenset()
         )
         self._advert_changed_in_flight = False
@@ -681,6 +695,7 @@ class AirbnkLockRuntime:
             )
         finally:
             self._in_flight_payload_hex = None
+            self._in_flight_lock_events = None
             self._in_flight_signed_payloads = frozenset()
 
         total_elapsed = time.monotonic() - operation_started
@@ -718,23 +733,22 @@ class AirbnkLockRuntime:
             if self._replay_cutoff is None or observed_at > self._replay_cutoff:
                 self._replay_cutoff = observed_at
             return
-        # A copy of an advert already seen at this counter is not a change,
-        # and nor is an advert past the signed counter: that is the command's
-        # own result. A restart shows at the same or a lower counter.
+        # Only restart evidence (0.00 V or a counter behind the signed one)
+        # while a command is in flight means a later identical advert is not
+        # a repeat. A copy of an advert already seen is not new evidence, and
+        # an advert past the signed counter is the command's own result.
         seen_at_counter = (
             parsed.lock_events == self._counter_payloads_events
             and payload_hex in self._counter_payloads
         )
         if (
-            self._in_flight_payload_hex is not None
+            self._in_flight_lock_events is not None
             and payload_hex != self._in_flight_payload_hex
             and not seen_at_counter
             and payload_hex not in self._in_flight_signed_payloads
             and (
-                self._in_flight_lock_events is None
-                or not self._counter_ahead(
-                    parsed.lock_events, self._in_flight_lock_events
-                )
+                round(parsed.voltage * 100) in PLACEHOLDER_CENTIVOLTS
+                or self._counter_behind(parsed.lock_events, self._in_flight_lock_events)
             )
         ):
             self._advert_changed_in_flight = True
@@ -927,9 +941,10 @@ class AirbnkLockRuntime:
         signed_advert_repeat = (
             reply_moved
             and not self._advert_changed_in_flight
-            and signed_payload_hex is not None
+            and self.state.last_advert_payload_hex is not None
             and (
                 self.state.last_advert_payload_hex == signed_payload_hex
+                or self.state.last_advert_payload_hex in self._in_flight_signed_payloads
                 or (
                     self.state.last_advert_payload_hex in self._counter_payloads
                     and self._counter_payloads_events == sent_lock_events
@@ -982,15 +997,12 @@ class AirbnkLockRuntime:
         if reply_regressed:
             # The lock restarted, so earlier adverts can be new again.
             self._superseded.clear()
-        elif (
-            reply_moved
-            and not self._advert_changed_in_flight
-            and signed_payload_hex is not None
-        ):
+        elif reply_moved and not self._advert_changed_in_flight:
             # Also when a newer advert (the command's own result) already
             # superseded this reply: older copies are still from before it.
             until = observed_at + SUPERSEDED_REPEAT_WINDOW_SECONDS
-            self._superseded[signed_payload_hex] = until
+            if signed_payload_hex is not None:
+                self._superseded[signed_payload_hex] = until
             for payload in self._in_flight_signed_payloads:
                 self._superseded[payload] = until
             if self._counter_payloads_events == sent_lock_events:
@@ -1065,14 +1077,6 @@ class AirbnkLockRuntime:
             source,
         )
         return True
-
-    @classmethod
-    def _counter_ahead(cls, lock_events: int, reference: int) -> bool:
-        """Return whether a counter is ahead of a reference, allowing for wrap."""
-
-        return lock_events != reference and not cls._counter_behind(
-            lock_events, reference
-        )
 
     @staticmethod
     def _counter_behind(lock_events: int, reference: int | None) -> bool:

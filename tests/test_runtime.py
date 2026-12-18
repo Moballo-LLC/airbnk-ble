@@ -778,6 +778,7 @@ async def test_restart_during_command_is_not_a_signed_repeat(
     runtime = _held_restart_runtime(hass)
     signed_payload = runtime.state.last_advert_payload_hex
     runtime._in_flight_payload_hex = signed_payload  # noqa: SLF001
+    runtime._in_flight_lock_events = 3213  # noqa: SLF001
     # The lock restarts during disconnect and goes back to 3212.
     for voltage, observed_at in ((0.0, 50.0), (9.28, 51.0)):
         runtime._async_handle_bluetooth_event(  # noqa: SLF001
@@ -812,6 +813,7 @@ async def test_late_copy_of_restart_advert_does_not_undo_reply(
     )
     if in_flight:
         runtime._in_flight_payload_hex = signed_payload  # noqa: SLF001
+        runtime._in_flight_lock_events = 3213  # noqa: SLF001
         runtime._async_handle_bluetooth_event(  # noqa: SLF001
             _m532_advert(lock_events=3213, flags=0x62, voltage=0.0, observed_at=50.0),
             None,
@@ -823,6 +825,7 @@ async def test_late_copy_of_restart_advert_does_not_undo_reply(
         signed_payload_hex=signed_payload,
     )
     runtime._in_flight_payload_hex = None  # noqa: SLF001
+    runtime._in_flight_lock_events = None  # noqa: SLF001
     for voltage, observed_at in ((0.0, 52.0), (9.28, 53.0)):
         runtime._async_handle_bluetooth_event(  # noqa: SLF001
             _m532_advert(
@@ -920,26 +923,12 @@ async def test_restored_hold_does_not_resume_at_lower_counter(
     assert runtime.state.held_advert_jammed is False
 
 
-async def test_reload_after_window_ignores_dropped_repeat(
-    hass: HomeAssistant,
-) -> None:
-    """A repeat dropped in its window is not replayed by a later reload."""
+async def _reload_runtime(
+    hass: HomeAssistant, runtime: AirbnkLockRuntime, now: float
+) -> AirbnkLockRuntime:
+    """Stop a runtime at a given Bluetooth time and start a fresh one."""
 
-    runtime = _held_restart_runtime(hass)
-    runtime._apply_status_response(  # noqa: SLF001
-        parse_status_response(
-            build_status_payload(lock_events=3214, voltage=9.28, raw_state_nibble=1)
-        ),
-        observed_at=49.0,
-        sent_lock_events=3213,
-        signed_payload_hex=runtime.state.last_advert_payload_hex,
-    )
-    repeat = _m532_advert(lock_events=3213, flags=0x62, voltage=9.28, observed_at=60.0)
-    runtime._async_handle_bluetooth_event(repeat, None)  # noqa: SLF001
-    assert runtime.state.lock_events == 3214
-    with patch(
-        "custom_components.airbnk_ble.device.MONOTONIC_TIME", return_value=200.0
-    ):
+    with patch("custom_components.airbnk_ble.device.MONOTONIC_TIME", return_value=now):
         await runtime.async_stop()
     reloaded = AirbnkLockRuntime(hass, runtime.entry, runtime.bootstrap)
     with (
@@ -951,11 +940,122 @@ async def test_reload_after_window_ignores_dropped_repeat(
         ),
     ):
         await reloaded.async_start()
-    reloaded._async_handle_bluetooth_event(repeat, None)  # noqa: SLF001
-    assert reloaded.state.lock_events == 3214
-    assert reloaded.state.lock_state == 1
-    assert reloaded.state.held_advert_jammed is False
-    await reloaded.async_stop()
+    return reloaded
+
+
+async def test_reload_after_window_ignores_dropped_repeat(
+    hass: HomeAssistant,
+) -> None:
+    """A repeat dropped in its window is not replayed by later reloads."""
+
+    runtime = _held_restart_runtime(hass)
+    runtime._apply_status_response(  # noqa: SLF001
+        parse_status_response(
+            build_status_payload(lock_events=3214, voltage=9.28, raw_state_nibble=1)
+        ),
+        observed_at=49.0,
+        sent_lock_events=3213,
+        signed_payload_hex=runtime.state.last_advert_payload_hex,
+    )
+    # The lock's own result advert, then a delayed copy of the old advert.
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3214, flags=0x52, voltage=9.28, observed_at=55.0),
+        None,
+    )
+    repeat = _m532_advert(lock_events=3213, flags=0x62, voltage=9.28, observed_at=60.0)
+    runtime._async_handle_bluetooth_event(repeat, None)  # noqa: SLF001
+    assert runtime.state.lock_events == 3214
+    for now in (200.0, 300.0):
+        runtime = await _reload_runtime(hass, runtime, now)
+        runtime._async_handle_bluetooth_event(repeat, None)  # noqa: SLF001
+        assert runtime.state.lock_events == 3214
+        assert runtime.state.lock_state == 1
+        assert runtime.state.held_advert_jammed is False
+    await runtime.async_stop()
+
+
+async def test_voltage_change_in_flight_keeps_repeat_protection(
+    hass: HomeAssistant,
+) -> None:
+    """A new voltage reading at the signed counter is not a restart."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=100, flags=0x52, voltage=5.9, observed_at=40.0),
+        None,
+    )
+    runtime._in_flight_payload_hex = runtime.state.last_advert_payload_hex  # noqa: SLF001
+    runtime._in_flight_lock_events = 100  # noqa: SLF001
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=100, flags=0x52, voltage=5.89, observed_at=45.0),
+        None,
+    )
+    assert runtime._advert_changed_in_flight is False  # noqa: SLF001
+    runtime._apply_status_response(  # noqa: SLF001
+        parse_status_response(
+            build_status_payload(lock_events=101, voltage=5.9, raw_state_nibble=0)
+        ),
+        observed_at=49.0,
+        sent_lock_events=100,
+        signed_payload_hex=runtime._in_flight_payload_hex,  # noqa: SLF001
+    )
+    runtime._in_flight_payload_hex = None  # noqa: SLF001
+    runtime._in_flight_lock_events = None  # noqa: SLF001
+    for voltage, observed_at in ((5.9, 55.0), (5.89, 56.0)):
+        runtime._async_handle_bluetooth_event(  # noqa: SLF001
+            _m532_advert(
+                lock_events=100, flags=0x52, voltage=voltage, observed_at=observed_at
+            ),
+            None,
+        )
+    assert runtime.state.lock_events == 101
+    assert runtime.state.last_source == "status_response"
+
+
+async def test_reload_keeps_advert_history_for_next_command(
+    hass: HomeAssistant,
+) -> None:
+    """After a reload, the next command is still protected from old adverts."""
+
+    runtime = _m532_runtime(hass)
+    locked = _m532_advert(lock_events=100, flags=0x52, voltage=5.9, observed_at=40.0)
+    runtime._async_handle_bluetooth_event(locked, None)  # noqa: SLF001
+    # A lock command on a locked door: the counter does not move.
+    runtime._apply_status_response(  # noqa: SLF001
+        parse_status_response(
+            build_status_payload(lock_events=100, voltage=5.9, raw_state_nibble=1)
+        ),
+        observed_at=45.0,
+        sent_lock_events=100,
+    )
+    runtime = await _reload_runtime(hass, runtime, 46.0)
+    reply = parse_status_response(
+        build_status_payload(lock_events=101, voltage=5.9, raw_state_nibble=0)
+    )
+
+    async def send_operation(**kwargs):
+        kwargs["status_update_callback"](reply, "AA")
+        return SimpleNamespace(status=reply)
+
+    runtime._ble_client = SimpleNamespace(  # noqa: SLF001
+        async_send_operation=send_operation
+    )
+    with (
+        patch(
+            "custom_components.airbnk_ble.device.MONOTONIC_TIME",
+            side_effect=[49.0],
+        ),
+        patch.object(runtime, "_current_connectable_ble_device", return_value=None),
+    ):
+        await runtime._async_send_operation_once(  # noqa: SLF001
+            OPERATION_UNLOCK, OPERATION_UNLOCK
+        )
+    assert runtime.state.lock_events == 101
+    locked.time = 55.0
+    runtime._async_handle_bluetooth_event(locked, None)  # noqa: SLF001
+    assert runtime.state.lock_events == 101
+    assert runtime.state.last_source == "status_response"
+    await runtime.async_stop()
 
 
 async def test_command_after_unchanged_reply_is_signed_against_advert(
