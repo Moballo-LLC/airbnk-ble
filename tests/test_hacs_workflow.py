@@ -256,7 +256,12 @@ def test_fallback_rejects_a_merged_pr_whose_head_moved(
     ],
 )
 def test_fallback_waits_a_bounded_time_for_the_main_run(
-    monkeypatch, run_step, mock_main_run, pending_calls, conclusion, expected,
+    monkeypatch,
+    run_step,
+    mock_main_run,
+    pending_calls,
+    conclusion,
+    expected,
     expected_calls,
 ):
     hacs_calls = mock_main_run(conclusion=conclusion, pending_calls=pending_calls)
