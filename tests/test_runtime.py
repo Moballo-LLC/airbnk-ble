@@ -1547,6 +1547,81 @@ async def test_restarted_reply_beats_repeated_pre_command_advert(
     assert runtime.state.last_source == "status_response"
 
 
+async def test_restarted_reply_keeps_signed_advert_marker(
+    hass: HomeAssistant,
+) -> None:
+    """A late copy of the signed advert after a restarted reply is a repeat."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3208, flags=0x52, voltage=5.9, observed_at=40.0),
+        None,
+    )
+    signed_payload = runtime.state.last_advert_payload_hex
+    runtime._apply_status_response(  # noqa: SLF001
+        parse_status_response(
+            build_status_payload(lock_events=3204, voltage=5.9, raw_state_nibble=0)
+        ),
+        observed_at=49.0,
+        sent_lock_events=3208,
+        signed_payload_hex=signed_payload,
+    )
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=3208, flags=0x52, voltage=5.9, observed_at=55.0),
+        None,
+    )
+    assert runtime.state.lock_state == 0
+    assert runtime.state.lock_events == 3204
+    assert runtime.state.last_source == "status_response"
+
+
+async def test_in_flight_voltage_copy_after_result_advert_is_a_repeat(
+    hass: HomeAssistant,
+) -> None:
+    """A reading seen during the command stays marked after the result advert."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=100, flags=0x52, voltage=9.28, observed_at=40.0),
+        None,
+    )
+    runtime._in_flight_payload_hex = runtime.state.last_advert_payload_hex  # noqa: SLF001
+    runtime._in_flight_lock_events = 100  # noqa: SLF001
+    runtime._in_flight_signed_payloads = frozenset(  # noqa: SLF001
+        runtime._counter_payloads  # noqa: SLF001
+    )
+    runtime._in_flight_seen_payloads = set()  # noqa: SLF001
+    for lock_events, flags, voltage, observed_at in (
+        (100, 0x52, 9.27, 45.0),
+        (101, 0x42, 9.27, 48.0),
+    ):
+        runtime._async_handle_bluetooth_event(  # noqa: SLF001
+            _m532_advert(
+                lock_events=lock_events,
+                flags=flags,
+                voltage=voltage,
+                observed_at=observed_at,
+            ),
+            None,
+        )
+    runtime._apply_status_response(  # noqa: SLF001
+        parse_status_response(
+            build_status_payload(lock_events=101, voltage=9.27, raw_state_nibble=0)
+        ),
+        observed_at=49.0,
+        sent_lock_events=100,
+        signed_payload_hex=runtime._in_flight_payload_hex,  # noqa: SLF001
+    )
+    runtime._in_flight_payload_hex = None  # noqa: SLF001
+    runtime._in_flight_lock_events = None  # noqa: SLF001
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=100, flags=0x52, voltage=9.27, observed_at=55.0),
+        None,
+    )
+    assert runtime.state.lock_state == 0
+    assert runtime.state.lock_events == 101
+
+
 async def test_restart_hold_follows_counter_back(hass: HomeAssistant) -> None:
     """A counter stepping back while held is a restart, not a new event."""
 

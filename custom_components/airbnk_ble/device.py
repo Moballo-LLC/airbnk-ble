@@ -1003,15 +1003,18 @@ class AirbnkLockRuntime:
                 parsed.lock_events, source="status response"
             )
         if reply_regressed:
-            # The lock restarted, so earlier adverts can be new again.
+            # The lock restarted, so earlier adverts can be new again. This
+            # command's own pre-command adverts are still marked below.
             self._superseded.clear()
-        elif reply_moved and not self._advert_changed_in_flight:
+        if reply_moved and not self._advert_changed_in_flight:
             # Also when a newer advert (the command's own result) already
             # superseded this reply: older copies are still from before it.
             until = observed_at + SUPERSEDED_REPEAT_WINDOW_SECONDS
             if signed_payload_hex is not None:
                 self._superseded[signed_payload_hex] = until
-            for payload in self._in_flight_signed_payloads:
+            for payload in self._in_flight_signed_payloads | frozenset(
+                self._in_flight_seen_payloads
+            ):
                 self._superseded[payload] = until
             if self._counter_payloads_events == sent_lock_events:
                 for payload in self._counter_payloads:
