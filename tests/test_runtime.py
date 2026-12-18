@@ -548,9 +548,9 @@ async def test_reply_after_restart_beats_repeat_of_signed_advert(
     )
     assert runtime.state.lock_state == 1
     assert runtime.state.lock_events == 3214
-    # Dropping it does not move the cutoff, so a real advert stamped in the
-    # same coarse clock tick is still applied.
-    assert runtime.state.last_status_monotonic == 49.0
+    # The overridden advert at 50 is the cutoff; dropping the later repeat
+    # does not move it, so a real advert in that tick is still applied.
+    assert runtime.state.last_status_monotonic == 50.0
     runtime._async_handle_bluetooth_event(  # noqa: SLF001
         _m532_advert(lock_events=3215, flags=0x42, voltage=9.28, observed_at=60.0),
         None,
@@ -918,6 +918,93 @@ async def test_restored_hold_does_not_resume_at_lower_counter(
     )
     assert runtime.is_jammed is True
     assert runtime.state.held_advert_jammed is False
+
+
+async def test_reload_after_window_ignores_dropped_repeat(
+    hass: HomeAssistant,
+) -> None:
+    """A repeat dropped in its window is not replayed by a later reload."""
+
+    runtime = _held_restart_runtime(hass)
+    runtime._apply_status_response(  # noqa: SLF001
+        parse_status_response(
+            build_status_payload(lock_events=3214, voltage=9.28, raw_state_nibble=1)
+        ),
+        observed_at=49.0,
+        sent_lock_events=3213,
+        signed_payload_hex=runtime.state.last_advert_payload_hex,
+    )
+    repeat = _m532_advert(lock_events=3213, flags=0x62, voltage=9.28, observed_at=60.0)
+    runtime._async_handle_bluetooth_event(repeat, None)  # noqa: SLF001
+    assert runtime.state.lock_events == 3214
+    with patch(
+        "custom_components.airbnk_ble.device.MONOTONIC_TIME", return_value=200.0
+    ):
+        await runtime.async_stop()
+    reloaded = AirbnkLockRuntime(hass, runtime.entry, runtime.bootstrap)
+    with (
+        patch("homeassistant.components.bluetooth.async_register_callback"),
+        patch("homeassistant.components.bluetooth.async_track_unavailable"),
+        patch(
+            "homeassistant.components.bluetooth.async_last_service_info",
+            return_value=None,
+        ),
+    ):
+        await reloaded.async_start()
+    reloaded._async_handle_bluetooth_event(repeat, None)  # noqa: SLF001
+    assert reloaded.state.lock_events == 3214
+    assert reloaded.state.lock_state == 1
+    assert reloaded.state.held_advert_jammed is False
+    await reloaded.async_stop()
+
+
+async def test_command_after_unchanged_reply_is_signed_against_advert(
+    hass: HomeAssistant,
+) -> None:
+    """A reply that left the counter alone keeps the advert as the signed one."""
+
+    runtime = _m532_runtime(hass)
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=100, flags=0x52, voltage=5.9, observed_at=40.0),
+        None,
+    )
+    # A lock command on a locked door: the counter does not move.
+    runtime._apply_status_response(  # noqa: SLF001
+        parse_status_response(
+            build_status_payload(lock_events=100, voltage=5.9, raw_state_nibble=1)
+        ),
+        observed_at=45.0,
+        sent_lock_events=100,
+    )
+    reply = parse_status_response(
+        build_status_payload(lock_events=101, voltage=5.9, raw_state_nibble=0)
+    )
+
+    async def send_operation(**kwargs):
+        kwargs["status_update_callback"](reply, "AA")
+        return SimpleNamespace(status=reply)
+
+    runtime._ble_client = SimpleNamespace(  # noqa: SLF001
+        async_send_operation=send_operation
+    )
+    with (
+        patch(
+            "custom_components.airbnk_ble.device.MONOTONIC_TIME",
+            side_effect=[49.0],
+        ),
+        patch.object(runtime, "_current_connectable_ble_device", return_value=None),
+    ):
+        await runtime._async_send_operation_once(  # noqa: SLF001
+            OPERATION_UNLOCK, OPERATION_UNLOCK
+        )
+    assert runtime.state.lock_events == 101
+    # A slower receiver delivers the locked advert from before the unlock.
+    runtime._async_handle_bluetooth_event(  # noqa: SLF001
+        _m532_advert(lock_events=100, flags=0x52, voltage=5.9, observed_at=55.0),
+        None,
+    )
+    assert runtime.state.lock_events == 101
+    assert runtime.state.last_source == "status_response"
 
 
 async def test_expired_markers_do_not_force_reload_retention(

@@ -175,6 +175,9 @@ class AirbnkLockRuntime:
         # moved past it. Identical repeats are dropped for a short window.
         # Maps each payload to the end of its window.
         self._superseded: dict[str, float] = {}
+        # Time of the latest dropped repeat. It becomes the status cutoff on
+        # reload, so the Bluetooth cache cannot replay it after its window.
+        self._replay_cutoff: float | None = None
         # Advert payloads seen at the latest advert counter, such as a
         # restart's 0.00 V and measured adverts. A command signed at that
         # counter supersedes all of them.
@@ -367,10 +370,22 @@ class AirbnkLockRuntime:
             for payload, until in self._superseded.items()
             if until >= now
         }
+        replay_cutoff = self._replay_cutoff
+        if replay_cutoff is not None and (
+            self.state.last_advert_monotonic is not None
+            and replay_cutoff <= self.state.last_advert_monotonic
+        ):
+            replay_cutoff = None
+        status_cutoff = self.state.last_status_monotonic
+        if replay_cutoff is not None and (
+            status_cutoff is None or replay_cutoff > status_cutoff
+        ):
+            status_cutoff = replay_cutoff
         if (
             from_reply
             or self.state.held_advert_jammed
             or self._superseded
+            or replay_cutoff is not None
             or (self.state.lock_state == LOCK_STATE_JAMMED and not self.state.restored)
         ):
             retained = AirbnkLockState(
@@ -391,7 +406,7 @@ class AirbnkLockRuntime:
                 ),
                 last_source=self.state.last_source,
                 last_contact_monotonic=self.state.last_contact_monotonic,
-                last_status_monotonic=self.state.last_status_monotonic,
+                last_status_monotonic=status_cutoff,
                 lock_events_regressions=self.state.lock_events_regressions,
                 last_lock_events_regression=self.state.last_lock_events_regression,
             )
@@ -629,12 +644,12 @@ class AirbnkLockRuntime:
         if ble_device is not None:
             self._last_known_ble_device = ble_device
         sent_lock_events = self.state.lock_events or 0
-        # The command is signed against the latest advert only while that
-        # advert is the source of the counter; after a reply it is not.
+        # The command is signed against the latest advert only if that advert
+        # is at the counter being sent; after a reply moved it, it is not.
         signed_payload_hex = (
-            None
-            if self.state.last_source == "status_response"
-            else self.state.last_advert_payload_hex
+            self.state.last_advert_payload_hex
+            if self._counter_payloads_events == sent_lock_events
+            else None
         )
         self._in_flight_payload_hex = signed_payload_hex
         self._in_flight_lock_events = sent_lock_events
@@ -700,6 +715,8 @@ class AirbnkLockRuntime:
         # after other adverts (a delayed copy from another receiver).
         superseded_until = self._superseded.get(payload_hex)
         if superseded_until is not None and observed_at <= superseded_until:
+            if self._replay_cutoff is None or observed_at > self._replay_cutoff:
+                self._replay_cutoff = observed_at
             return
         # A copy of an advert already seen at this counter is not a change,
         # and nor is an advert past the signed counter: that is the command's
@@ -937,12 +954,9 @@ class AirbnkLockRuntime:
                 )
             )
         )
-        # The marker keeps a signed repeat from being replayed, so the cutoff
-        # does not move for it and a real advert in the same tick still counts.
         overridden_advert_at = (
             self.state.last_advert_monotonic
             if stale_advert
-            and not signed_advert_repeat
             and self.state.last_advert_monotonic is not None
             and self.state.last_advert_monotonic > observed_at
             else None
