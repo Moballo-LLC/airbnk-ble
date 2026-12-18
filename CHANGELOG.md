@@ -1,17 +1,18 @@
 # Changelog
 
-## Unreleased
+## 2.2.8 - 2026-12-17
 
 - Accept real battery readings from locks powered by three CR123A cells
   (about 9 V), such as some M532 locks. 2.2.7 treated 9.00 V and anything
   above 7.75 V as a restart placeholder. Only 0.00 V is now treated as a
   placeholder, and readings up to about 12.4 V are accepted (#47).
 - After a lock restarts, keep its position unknown until it next moves,
-  even once it reports its real battery voltage again. A jammed
-  advertisement whose counter went back is also treated as a restart, in
-  case the 0.00 V advertisement was missed. Reloading the integration or
-  restarting Home Assistant keeps this, and a repeat of the advertisement
-  a command was sent against no longer undoes the command's result (#47).
+  even once it reports its real battery voltage again. A jam already
+  confirmed before the 0.00 V reading stays jammed. A jammed advertisement
+  whose counter went back is also treated as a restart, in case the 0.00 V
+  advertisement was missed. Reloading the integration or restarting Home
+  Assistant keeps this, and for 30 seconds after a command, a repeat of
+  the advertisement it was sent against no longer undoes its result (#47).
 - Only the 0.00 V reading counts as restart evidence. Other out-of-range
   readings are ignored for the battery sensors but do not hide a jam.
 
