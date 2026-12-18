@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.2.8 - 2026-12-17
 
 - Accept real battery readings from locks powered by three CR123A cells
   (about 9 V), such as some M532 locks. 2.2.7 treated 9.00 V and anything
