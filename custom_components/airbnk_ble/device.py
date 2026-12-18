@@ -189,6 +189,9 @@ class AirbnkLockRuntime:
         self._in_flight_lock_events: int | None = None
         # Adverts seen at the signed counter when the command was sent.
         self._in_flight_signed_payloads: frozenset[str] = frozenset()
+        # Adverts at the signed counter seen during a command that were not
+        # restart evidence: other copies of the state the command started from.
+        self._in_flight_seen_payloads: set[str] = set()
         self._advert_changed_in_flight = False
         # Held counter of a restart hold HA restored before any advert.
         self._pending_restart_hold_events: int | None = None
@@ -673,6 +676,7 @@ class AirbnkLockRuntime:
             if self._counter_payloads_events == sent_lock_events
             else frozenset()
         )
+        self._in_flight_seen_payloads = set()
         self._advert_changed_in_flight = False
         try:
             try:
@@ -697,6 +701,7 @@ class AirbnkLockRuntime:
             self._in_flight_payload_hex = None
             self._in_flight_lock_events = None
             self._in_flight_signed_payloads = frozenset()
+            self._in_flight_seen_payloads = set()
 
         total_elapsed = time.monotonic() - operation_started
         self._log_command_timing(
@@ -752,6 +757,12 @@ class AirbnkLockRuntime:
             )
         ):
             self._advert_changed_in_flight = True
+        elif (
+            self._in_flight_lock_events is not None
+            and parsed.lock_events == self._in_flight_lock_events
+            and round(parsed.voltage * 100) not in PLACEHOLDER_CENTIVOLTS
+        ):
+            self._in_flight_seen_payloads.add(payload_hex)
         if parsed.lock_events != self._counter_payloads_events:
             self._counter_payloads = set()
             self._counter_payloads_events = parsed.lock_events
@@ -945,10 +956,7 @@ class AirbnkLockRuntime:
             and (
                 self.state.last_advert_payload_hex == signed_payload_hex
                 or self.state.last_advert_payload_hex in self._in_flight_signed_payloads
-                or (
-                    self.state.last_advert_payload_hex in self._counter_payloads
-                    and self._counter_payloads_events == sent_lock_events
-                )
+                or self.state.last_advert_payload_hex in self._in_flight_seen_payloads
             )
         )
         stale_advert = (

@@ -814,6 +814,10 @@ async def test_late_copy_of_restart_advert_does_not_undo_reply(
     if in_flight:
         runtime._in_flight_payload_hex = signed_payload  # noqa: SLF001
         runtime._in_flight_lock_events = 3213  # noqa: SLF001
+        # As the command path captures them when it sends.
+        runtime._in_flight_signed_payloads = frozenset(  # noqa: SLF001
+            runtime._counter_payloads  # noqa: SLF001
+        )
         runtime._async_handle_bluetooth_event(  # noqa: SLF001
             _m532_advert(lock_events=3213, flags=0x62, voltage=0.0, observed_at=50.0),
             None,
