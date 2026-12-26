@@ -1,2 +1,2 @@
 -r requirements_test_common.txt
-pytest-homeassistant[bluetooth]>=2026.12.2
+pytest-homeassistant[bluetooth]>=2026.12.3
