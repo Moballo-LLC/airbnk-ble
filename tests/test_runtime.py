@@ -7,8 +7,15 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from bleak.backends.device import BLEDevice
+from bleak.backends.scanner import AdvertisementData
 from bleak.exc import BleakError
-from homeassistant.components.bluetooth import MONOTONIC_TIME, BluetoothChange
+from homeassistant.components import bluetooth
+from homeassistant.components.bluetooth import (
+    MONOTONIC_TIME,
+    BluetoothChange,
+    BluetoothScanningMode,
+)
 from homeassistant.components.lock import LockState
 from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError
@@ -455,6 +462,101 @@ async def test_three_cell_restart_sequence_from_issue_47(
     )
     assert runtime.state.lock_state == 0
     assert runtime.state.lock_events == 3215
+
+
+@pytest.mark.usefixtures("enable_bluetooth")
+async def test_change_scan_requests_on_existing_lock(hass: HomeAssistant) -> None:
+    """Reload the address subscription without changing commands or probes."""
+
+    template, _ = _m532_entry()
+    entry = MockConfigEntry(domain="airbnk_ble", data=template.data, options={})
+    entry.add_to_hass(hass)
+    subscribe = bluetooth.async_register_callback
+    cancellations = []
+
+    def track_subscription(*args, **kwargs):
+        cancel = Mock(wraps=subscribe(*args, **kwargs))
+        cancellations.append(cancel)
+        return cancel
+
+    with patch.object(
+        bluetooth, "async_register_callback", side_effect=track_subscription
+    ) as register:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert register.call_args.args[3] is BluetoothScanningMode.ACTIVE
+        assert "request_active_scans" not in entry.options
+
+        async def set_active_scans(enabled: bool) -> None:
+            flow = hass.config_entries.options
+            form = await flow.async_init(entry.entry_id)
+            values = form["data_schema"]({"name": "Front Door"})
+            assert values["request_active_scans"] is not enabled
+            values["request_active_scans"] = enabled
+            result = await flow.async_configure(form["flow_id"], values)
+            assert result["type"] == "create_entry"
+            await hass.async_block_till_done()
+            assert entry.options["request_active_scans"] is enabled
+            assert "request_active_scans" not in entry.data
+
+        await set_active_scans(False)
+        cancellations[0].assert_called_once_with()
+        _, _, matcher, mode = register.call_args.args
+        assert mode is BluetoothScanningMode.PASSIVE
+        assert matcher == {"address": entry.data["mac_address"]}
+        runtime = entry.runtime_data
+        assert runtime.connectivity_probe_interval == 0
+        advert = _m532_advert(lock_events=7, flags=0x42, voltage=9.0)
+        device = BLEDevice(runtime.address, "M532", {})
+        info = bluetooth.BluetoothServiceInfoBleak.from_device_and_advertisement_data(
+            device,
+            AdvertisementData(
+                local_name=device.name,
+                manufacturer_data=advert.advertisement.manufacturer_data,
+                service_data={},
+                service_uuids=[],
+                tx_power=None,
+                rssi=advert.rssi,
+                platform_data=(),
+            ),
+            bluetooth.SOURCE_LOCAL,
+            advert.time,
+            connectable=True,
+        )
+        bluetooth.async_get_advertisement_callback(hass)(info)
+        assert runtime.is_locked is False
+        assert runtime.state.lock_events == 7
+        with (
+            patch(
+                "homeassistant.components.bluetooth.async_ble_device_from_address",
+                wraps=bluetooth.async_ble_device_from_address,
+            ) as lookup,
+            patch.object(runtime._ble_client, "async_send_operation") as send,
+        ):
+            for action, operation, events, position in (
+                ("lock", OPERATION_LOCK, 7, 1),
+                ("unlock", OPERATION_UNLOCK, 8, 0),
+            ):
+                send.return_value = SimpleNamespace(
+                    status=parse_status_response(
+                        build_status_payload(
+                            lock_events=events + 1, raw_state_nibble=position
+                        )
+                    )
+                )
+                [entity_id] = hass.states.async_entity_ids("lock")
+                await hass.services.async_call(
+                    "lock", action, {"entity_id": entity_id}, blocking=True
+                )
+                lookup.assert_called_with(hass, runtime.address, connectable=True)
+                assert send.call_args.kwargs["operation"] == operation
+                assert send.call_args.kwargs["current_lock_events"] == events
+                assert runtime.is_locked is bool(position)
+
+        await set_active_scans(True)
+        cancellations[1].assert_called_once_with()
+        assert register.call_args.args[3] is BluetoothScanningMode.ACTIVE
+        assert await hass.config_entries.async_unload(entry.entry_id)
 
 
 async def test_manual_lock_after_restart_timeout(hass: HomeAssistant) -> None:

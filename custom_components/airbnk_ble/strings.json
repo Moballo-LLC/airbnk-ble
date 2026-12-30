@@ -70,6 +70,7 @@
           "expose_cover": "Add a Cover entity for Open/Close",
           "retry_count": "Retry attempts",
           "command_timeout": "Command timeout",
+          "request_active_scans": "Request active BLE scans",
           "connectivity_probe_interval": "Connectivity check interval",
           "unavailable_after": "Mark state stale after"
         },
@@ -85,6 +86,7 @@
           "expose_cover": "Adds a separate cover entity for dashboards or automations that expect Open and Close. Cover Open uses the Unlock/Open command. Cover Close uses the Lock command, so 'Enable Lock command' must also be on.",
           "retry_count": "How many extra BLE command attempts Home Assistant should make after the first try.",
           "command_timeout": "How long Home Assistant should wait for each BLE command attempt before giving up.",
+          "request_active_scans": "Turn off to listen for advertisements without requesting active scans for this lock. Other devices or integrations can still trigger active scanning. Manual commands and connectivity checks are unchanged.",
           "connectivity_probe_interval": "Optional background BLE reachability check. Set this to 0 to disable active probing.",
           "unavailable_after": "Seconds without an update before the lock state is marked stale. You can still try a command if the lock has reported its position or a restart."
         }
@@ -172,6 +174,7 @@
           "expose_cover": "Add a Cover entity for Open/Close",
           "retry_count": "Retry attempts",
           "command_timeout": "Command timeout",
+          "request_active_scans": "Request active BLE scans",
           "connectivity_probe_interval": "Connectivity check interval",
           "unavailable_after": "Mark state stale after"
         },
@@ -185,6 +188,7 @@
           "expose_cover": "Adds a separate cover entity for dashboards or automations that expect Open and Close. Cover Open uses the Unlock/Open command. Cover Close uses the Lock command, so 'Enable Lock command' must also be on.",
           "retry_count": "How many extra BLE command attempts Home Assistant should make after the first try.",
           "command_timeout": "How long Home Assistant should wait for each BLE command attempt before giving up.",
+          "request_active_scans": "Turn off to listen for advertisements without requesting active scans for this lock. Other devices or integrations can still trigger active scanning. Manual commands and connectivity checks are unchanged.",
           "connectivity_probe_interval": "Optional background BLE reachability check. Set this to 0 to disable active probing.",
           "unavailable_after": "Seconds without an update before the lock state is marked stale. You can still try a command if the lock has reported its position or a restart."
         }

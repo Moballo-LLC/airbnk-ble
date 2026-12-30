@@ -54,6 +54,7 @@ from .const import (
     CONF_LOCK_SN,
     CONF_MAC_ADDRESS,
     CONF_NEW_SNINFO,
+    CONF_REQUEST_ACTIVE_SCANS,
     CONF_RETRY_COUNT,
     CONF_REVERSE_COMMANDS,
     CONF_SUPPORTS_REMOTE_LOCK,
@@ -65,6 +66,7 @@ from .const import (
     DEFAULT_EXPOSE_COVER,
     DEFAULT_LOCK_ICON,
     DEFAULT_NAME,
+    DEFAULT_REQUEST_ACTIVE_SCANS,
     DEFAULT_RETRY_COUNT,
     DEFAULT_REVERSE_COMMANDS,
     DEFAULT_SUPPORTS_REMOTE_LOCK,
@@ -379,6 +381,7 @@ class AirbnkBleConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                             user_input.get(CONF_EXPOSE_COVER, DEFAULT_EXPOSE_COVER)
                         ),
                         retry_count=int(user_input[CONF_RETRY_COUNT]),
+                        request_active_scans=user_input[CONF_REQUEST_ACTIVE_SCANS],
                         command_timeout=int(user_input[CONF_COMMAND_TIMEOUT]),
                         connectivity_probe_interval=int(
                             user_input[CONF_CONNECTIVITY_PROBE_INTERVAL]
@@ -742,6 +745,7 @@ class AirbnkBleOptionsFlow(config_entries.OptionsFlowWithReload):
                         user_input.get(CONF_EXPOSE_COVER, DEFAULT_EXPOSE_COVER)
                     ),
                     retry_count=int(user_input[CONF_RETRY_COUNT]),
+                    request_active_scans=user_input[CONF_REQUEST_ACTIVE_SCANS],
                     command_timeout=int(user_input[CONF_COMMAND_TIMEOUT]),
                     connectivity_probe_interval=int(
                         user_input[CONF_CONNECTIVITY_PROBE_INTERVAL]
@@ -809,6 +813,10 @@ class AirbnkBleOptionsFlow(config_entries.OptionsFlowWithReload):
                     CONF_COMMAND_TIMEOUT,
                     default=values[CONF_COMMAND_TIMEOUT],
                 ): vol.All(vol.Coerce(int), vol.Range(min=1, max=120)),
+                vol.Optional(
+                    CONF_REQUEST_ACTIVE_SCANS,
+                    default=values[CONF_REQUEST_ACTIVE_SCANS],
+                ): bool,
                 vol.Optional(
                     CONF_CONNECTIVITY_PROBE_INTERVAL,
                     default=values[CONF_CONNECTIVITY_PROBE_INTERVAL],
@@ -923,6 +931,12 @@ def _confirm_lock_schema(
                 CONF_COMMAND_TIMEOUT,
                 default=user_input.get(CONF_COMMAND_TIMEOUT, DEFAULT_COMMAND_TIMEOUT),
             ): vol.All(vol.Coerce(int), vol.Range(min=1, max=120)),
+            vol.Optional(
+                CONF_REQUEST_ACTIVE_SCANS,
+                default=user_input.get(
+                    CONF_REQUEST_ACTIVE_SCANS, DEFAULT_REQUEST_ACTIVE_SCANS
+                ),
+            ): bool,
             vol.Optional(
                 CONF_CONNECTIVITY_PROBE_INTERVAL,
                 default=user_input.get(

@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.10 - 2026-12-30
+
+- Add **Request active BLE scans** to setup and Configure for each lock.
+  It defaults to on. Turn it off to listen for advertisements without asking
+  Home Assistant to schedule active scans for that lock. Manual lock and
+  unlock commands, connectivity checks and shared scanner settings are
+  unchanged (#47).
+
 ## 2.2.9 - 2026-12-30
 
 - Keep the lock and optional cover controls available when Bluetooth updates

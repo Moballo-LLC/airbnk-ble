@@ -130,6 +130,7 @@ async def test_manual_flow_creates_entry_without_raw_bootstrap_secrets(
     assert result["options"]["lock_icon"] == "mdi:mailbox-up-outline"
     assert result["options"]["supports_remote_unlock"] is True
     assert result["options"]["expose_cover"] is False
+    assert result["options"]["request_active_scans"] is True
 
 
 @pytest.mark.parametrize("model,override", [("M531", False), ("M530", True)])
@@ -186,7 +187,9 @@ async def test_refresh_preserves_decoding_preference_and_permissions(
                 {"voltage": 2.9, "percent": 100.0},
             ],
         },
-        options={} if override is None else {key: override},
+        options={"request_active_scans": False}
+        if override is None
+        else {key: override, "request_active_scans": False},
     )
     entry.add_to_hass(hass)
     flow = hass.config_entries.flow
@@ -208,6 +211,7 @@ async def test_refresh_preserves_decoding_preference_and_permissions(
     assert result["type"] == "abort"
     assert result["reason"] == "reconfigure_successful"
     assert entry.options["supports_remote_lock"] is False
+    assert entry.options["request_active_scans"] is False
     if override is None:
         assert key not in entry.options
     else:
@@ -301,6 +305,7 @@ async def test_cloud_flow_prefers_matching_discovered_lock(
                 "supports_remote_lock": False,
                 "supports_remote_unlock": True,
                 "expose_cover": True,
+                "request_active_scans": False,
                 "retry_count": 3,
                 "command_timeout": 15,
                 "connectivity_probe_interval": 0,
@@ -312,6 +317,8 @@ async def test_cloud_flow_prefers_matching_discovered_lock(
         assert result["data"][CONF_MAC_ADDRESS] == "AA:BB:CC:DD:EE:FF"
         assert result["options"]["name"] == "Front Gate"
         assert result["options"]["expose_cover"] is True
+        assert result["options"]["request_active_scans"] is False
+        assert "request_active_scans" not in result["data"]
 
 
 async def test_bluetooth_discovery_prefills_manual_setup(

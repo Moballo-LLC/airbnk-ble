@@ -59,6 +59,7 @@ async def async_get_config_entry_diagnostics(
             "lock_events_regressions": runtime.state.lock_events_regressions,
             "last_lock_events_regression": (runtime.state.last_lock_events_regression),
             "held_advert_jammed": runtime.state.held_advert_jammed,
+            "request_active_scans": runtime.request_active_scans,
             "connectivity_probe_interval": runtime.connectivity_probe_interval,
         }
     return result

@@ -37,6 +37,7 @@ async def test_diagnostics_redact_sensitive_fields(
     runtime.state.available = True
     runtime.state.reachable = True
     runtime.use_advertisement_state_aliases = False
+    runtime.request_active_scans = False
     runtime.supports_remote_lock = False
     runtime.supports_remote_unlock = True
     runtime.state.lock_state = 1
@@ -64,6 +65,7 @@ async def test_diagnostics_redact_sensitive_fields(
     assert diagnostics["entry"]["manufacturer_key"] == "**REDACTED**"
     assert diagnostics["runtime"]["has_error"]
     assert diagnostics["runtime"]["use_advertisement_state_aliases"] is False
+    assert diagnostics["runtime"]["request_active_scans"] is False
     assert diagnostics["runtime"]["supports_remote_lock"] is False
     assert diagnostics["runtime"]["supports_remote_unlock"] is True
     assert "fixture-address" not in str(diagnostics)
