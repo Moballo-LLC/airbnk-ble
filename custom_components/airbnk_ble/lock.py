@@ -106,11 +106,21 @@ class AirbnkBleLock(AirbnkBaseEntity, LockEntity, RestoreEntity):
         return RestoredExtraData({_RESTART_HOLD_KEY: held_events})
 
     @property
-    def available(self) -> bool:
-        """Return true when the lock has been seen recently enough."""
+    def _has_retained_state(self) -> bool:
+        """A restart leaves a command counter even when the position is unknown."""
 
         return (
             self._runtime.state.lock_state is not None
+            or self._runtime.state.held_advert_jammed
+        )
+
+    @property
+    def available(self) -> bool:
+        """Keep manual commands available while the last state is stale."""
+
+        # Home Assistant skips unavailable entities when dispatching lock.lock.
+        return (
+            self._has_retained_state
             or (not self._runtime.has_advertisement)
             or self._runtime.state.available
         )
@@ -216,10 +226,7 @@ class AirbnkBleLock(AirbnkBaseEntity, LockEntity, RestoreEntity):
             )
         if self._runtime.state.restored:
             attrs["restored_until_first_advert"] = True
-        if (
-            self._runtime.state.lock_state is not None
-            and not self._runtime.state.available
-        ):
+        if self._has_retained_state and not self._runtime.state.available:
             attrs["state_is_stale"] = True
         return attrs
 

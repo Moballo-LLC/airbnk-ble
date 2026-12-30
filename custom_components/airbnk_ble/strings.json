@@ -71,7 +71,7 @@
           "retry_count": "Retry attempts",
           "command_timeout": "Command timeout",
           "connectivity_probe_interval": "Connectivity check interval",
-          "unavailable_after": "Mark unavailable after"
+          "unavailable_after": "Mark state stale after"
         },
         "data_description": {
           "name": "Friendly name shown for this lock in Home Assistant.",
@@ -86,7 +86,7 @@
           "retry_count": "How many extra BLE command attempts Home Assistant should make after the first try.",
           "command_timeout": "How long Home Assistant should wait for each BLE command attempt before giving up.",
           "connectivity_probe_interval": "Optional background BLE reachability check. Set this to 0 to disable active probing.",
-          "unavailable_after": "How long the lock can stay quiet before Home Assistant marks it unavailable."
+          "unavailable_after": "Seconds without an update before the lock state is marked stale. You can still try a command if the lock has reported its position or a restart."
         }
       },
       "reconfigure": {
@@ -173,7 +173,7 @@
           "retry_count": "Retry attempts",
           "command_timeout": "Command timeout",
           "connectivity_probe_interval": "Connectivity check interval",
-          "unavailable_after": "Mark unavailable after"
+          "unavailable_after": "Mark state stale after"
         },
         "data_description": {
           "name": "Friendly name shown for this lock in Home Assistant.",
@@ -186,7 +186,7 @@
           "retry_count": "How many extra BLE command attempts Home Assistant should make after the first try.",
           "command_timeout": "How long Home Assistant should wait for each BLE command attempt before giving up.",
           "connectivity_probe_interval": "Optional background BLE reachability check. Set this to 0 to disable active probing.",
-          "unavailable_after": "How long the lock can stay quiet before Home Assistant marks it unavailable."
+          "unavailable_after": "Seconds without an update before the lock state is marked stale. You can still try a command if the lock has reported its position or a restart."
         }
       }
     },
