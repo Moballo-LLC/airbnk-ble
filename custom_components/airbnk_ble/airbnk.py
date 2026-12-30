@@ -46,6 +46,7 @@ from .const import (
     CONF_MANUFACTURER_KEY,
     CONF_NEW_SNINFO,
     CONF_PROFILE,
+    CONF_REQUEST_ACTIVE_SCANS,
     CONF_RETRY_COUNT,
     CONF_REVERSE_COMMANDS,
     CONF_SUPPORTS_REMOTE_LOCK,
@@ -58,6 +59,7 @@ from .const import (
     DEFAULT_EXPOSE_COVER,
     DEFAULT_LOCK_ICON,
     DEFAULT_NAME,
+    DEFAULT_REQUEST_ACTIVE_SCANS,
     DEFAULT_RETRY_COUNT,
     DEFAULT_REVERSE_COMMANDS,
     DEFAULT_SUPPORTS_REMOTE_LOCK,
@@ -182,6 +184,9 @@ def validate_entry_options(
         CONF_EXPOSE_COVER: bool(expose_cover_value),
         CONF_RETRY_COUNT: retry_count,
         CONF_COMMAND_TIMEOUT: command_timeout,
+        CONF_REQUEST_ACTIVE_SCANS: bool(
+            options.get(CONF_REQUEST_ACTIVE_SCANS, DEFAULT_REQUEST_ACTIVE_SCANS)
+        ),
         CONF_CONNECTIVITY_PROBE_INTERVAL: connectivity_probe_interval,
         CONF_UNAVAILABLE_AFTER: unavailable_after,
     }
@@ -210,6 +215,7 @@ def build_entry_options(
     expose_cover: bool = DEFAULT_EXPOSE_COVER,
     retry_count: int = DEFAULT_RETRY_COUNT,
     command_timeout: int = DEFAULT_COMMAND_TIMEOUT,
+    request_active_scans: bool = DEFAULT_REQUEST_ACTIVE_SCANS,
     connectivity_probe_interval: int = DEFAULT_CONNECTIVITY_PROBE_INTERVAL,
     unavailable_after: int = DEFAULT_UNAVAILABLE_AFTER,
 ) -> dict[str, Any]:
@@ -222,6 +228,7 @@ def build_entry_options(
         CONF_EXPOSE_COVER: bool(expose_cover),
         CONF_RETRY_COUNT: int(retry_count),
         CONF_COMMAND_TIMEOUT: int(command_timeout),
+        CONF_REQUEST_ACTIVE_SCANS: request_active_scans,
         CONF_CONNECTIVITY_PROBE_INTERVAL: int(connectivity_probe_interval),
         CONF_UNAVAILABLE_AFTER: int(unavailable_after),
     }
@@ -239,7 +246,7 @@ def build_entry_options(
 def entry_options_for_storage(
     options: Mapping[str, Any], *, lock_model: str, legacy_data: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """Normalize an existing entry without saving an implicit decoding choice."""
+    """Normalize an existing entry without saving implicit preferences."""
     normalized = validate_entry_options(
         options, lock_model=lock_model, legacy_data=legacy_data
     )
@@ -248,6 +255,8 @@ def entry_options_for_storage(
         and CONF_USE_ADVERTISEMENT_STATE_ALIASES not in legacy_data
     ):
         normalized.pop(CONF_USE_ADVERTISEMENT_STATE_ALIASES)
+    if CONF_REQUEST_ACTIVE_SCANS not in options:
+        normalized.pop(CONF_REQUEST_ACTIVE_SCANS)
     return normalized
 
 

@@ -205,6 +205,24 @@ The same options screen also includes:
 - `Add a Cover entity for Open/Close`: adds a `cover` entity for dashboards or automations that expect open/close controls. Cover `Open` uses the Unlock/Open command. Cover `Close` uses the Lock command, so `Enable Lock command` must also be on.
 - `Swap lock and unlock commands`: use this only if the lock physically moves in the wrong direction.
 
+### Active BLE scan requests
+
+**Request active BLE scans** is on by default for new and existing locks.
+To listen for a lock's advertisements without requesting active scans, open
+**Settings → Devices & services → Airbnk BLE**, choose **Configure** for
+that lock, turn off **Request active BLE scans**, and save. You can also
+choose this setting during setup.
+
+The setting only affects this lock's scan requests. It leaves other locks
+and the scanner mode on each adapter or proxy unchanged. Other integrations
+and devices can still trigger active scans on shared scanners.
+
+Manual commands still use a Bluetooth connection and require a connectable
+adapter or proxy. **Connectivity check interval** controls background
+connection attempts separately. Leave it at **0** to disable those checks.
+If updates stop or the lock is no longer discovered after a restart, turn
+active scan requests back on.
+
 ### When the lock position is unknown after a restart
 
 Some locks report a possible jam while starting up. Until the bolt position

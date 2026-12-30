@@ -40,6 +40,7 @@ from .const import (
     CONF_LOCK_ICON,
     CONF_LOCK_SN,
     CONF_MAC_ADDRESS,
+    CONF_REQUEST_ACTIVE_SCANS,
     CONF_RETRY_COUNT,
     CONF_REVERSE_COMMANDS,
     CONF_SUPPORTS_REMOTE_LOCK,
@@ -158,6 +159,7 @@ class AirbnkLockRuntime:
         self.expose_cover = bool(options[CONF_EXPOSE_COVER])
         self.retry_count = int(options[CONF_RETRY_COUNT])
         self.command_timeout = int(options[CONF_COMMAND_TIMEOUT])
+        self.request_active_scans = options[CONF_REQUEST_ACTIVE_SCANS]
         self.connectivity_probe_interval = int(
             options[CONF_CONNECTIVITY_PROBE_INTERVAL]
         )
@@ -304,7 +306,9 @@ class AirbnkLockRuntime:
             self.hass,
             self._async_handle_bluetooth_event,
             {"address": self.address},
-            bluetooth.BluetoothScanningMode.ACTIVE,
+            bluetooth.BluetoothScanningMode.ACTIVE
+            if self.request_active_scans
+            else bluetooth.BluetoothScanningMode.PASSIVE,
         )
         self._unsub_unavailable = bluetooth.async_track_unavailable(
             self.hass,
