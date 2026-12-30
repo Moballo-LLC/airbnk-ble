@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.2.9 - 2026-12-30
+
+- Keep the lock and optional cover controls available when Bluetooth updates
+  stop after a suspected lock restart. The position stays `unknown` with
+  `state_is_stale: true`, so you can still try a manual `lock.lock` action
+  if the lock is reachable. No automatic recovery command is sent (#47, #55).
+- If your dashboard recovery button appears only for `jammed`, also show it
+  when `advert_jam_unconfirmed` is true. Keep manual confirmation enabled.
+  The README includes an example. This fix restores manual recovery in
+  Home Assistant. The cause of the reported M532 restarts remains unknown.
+
 ## 2.2.8 - 2026-12-17
 
 - Accept real battery readings from locks powered by three CR123A cells
