@@ -7,7 +7,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from bleak.backends.device import BLEDevice
+from bleak.backends.scanner import AdvertisementData
 from bleak.exc import BleakError
+from homeassistant.components import bluetooth
 from homeassistant.components.bluetooth import (
     MONOTONIC_TIME,
     BluetoothChange,
@@ -461,25 +464,24 @@ async def test_three_cell_restart_sequence_from_issue_47(
     assert runtime.state.lock_events == 3215
 
 
+@pytest.mark.usefixtures("enable_bluetooth")
 async def test_change_scan_requests_on_existing_lock(hass: HomeAssistant) -> None:
     """Reload the address subscription without changing commands or probes."""
 
     template, _ = _m532_entry()
     entry = MockConfigEntry(domain="airbnk_ble", data=template.data, options={})
     entry.add_to_hass(hass)
-    cancel_active, cancel_passive = Mock(), Mock()
-    with (
-        patch("homeassistant.components.bluetooth.async_setup", return_value=True),
-        patch(
-            "homeassistant.components.bluetooth.async_register_callback",
-            side_effect=[cancel_active, cancel_passive, Mock()],
-        ) as register,
-        patch("homeassistant.components.bluetooth.async_track_unavailable"),
-        patch(
-            "homeassistant.components.bluetooth.async_last_service_info",
-            return_value=None,
-        ),
-    ):
+    subscribe = bluetooth.async_register_callback
+    cancellations = []
+
+    def track_subscription(*args, **kwargs):
+        cancel = Mock(wraps=subscribe(*args, **kwargs))
+        cancellations.append(cancel)
+        return cancel
+
+    with patch.object(
+        bluetooth, "async_register_callback", side_effect=track_subscription
+    ) as register:
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
         assert register.call_args.args[3] is BluetoothScanningMode.ACTIVE
@@ -498,17 +500,36 @@ async def test_change_scan_requests_on_existing_lock(hass: HomeAssistant) -> Non
             assert "request_active_scans" not in entry.data
 
         await set_active_scans(False)
-        cancel_active.assert_called_once_with()
-        _, receive, matcher, mode = register.call_args.args
+        cancellations[0].assert_called_once_with()
+        _, _, matcher, mode = register.call_args.args
         assert mode is BluetoothScanningMode.PASSIVE
         assert matcher == {"address": entry.data["mac_address"]}
         runtime = entry.runtime_data
         assert runtime.connectivity_probe_interval == 0
-        receive(_m532_advert(lock_events=7, flags=0x42, voltage=9.0), None)
+        advert = _m532_advert(lock_events=7, flags=0x42, voltage=9.0)
+        device = BLEDevice(runtime.address, "M532", {})
+        info = bluetooth.BluetoothServiceInfoBleak.from_device_and_advertisement_data(
+            device,
+            AdvertisementData(
+                local_name=device.name,
+                manufacturer_data=advert.advertisement.manufacturer_data,
+                service_data={},
+                service_uuids=[],
+                tx_power=None,
+                rssi=advert.rssi,
+                platform_data=(),
+            ),
+            bluetooth.SOURCE_LOCAL,
+            advert.time,
+            connectable=True,
+        )
+        bluetooth.async_get_advertisement_callback(hass)(info)
         assert runtime.is_locked is False
+        assert runtime.state.lock_events == 7
         with (
             patch(
-                "homeassistant.components.bluetooth.async_ble_device_from_address"
+                "homeassistant.components.bluetooth.async_ble_device_from_address",
+                wraps=bluetooth.async_ble_device_from_address,
             ) as lookup,
             patch.object(runtime._ble_client, "async_send_operation") as send,
         ):
@@ -533,7 +554,7 @@ async def test_change_scan_requests_on_existing_lock(hass: HomeAssistant) -> Non
                 assert runtime.is_locked is bool(position)
 
         await set_active_scans(True)
-        cancel_passive.assert_called_once_with()
+        cancellations[1].assert_called_once_with()
         assert register.call_args.args[3] is BluetoothScanningMode.ACTIVE
         assert await hass.config_entries.async_unload(entry.entry_id)
 
