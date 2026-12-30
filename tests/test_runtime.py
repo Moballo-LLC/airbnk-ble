@@ -280,7 +280,7 @@ async def test_runtime_ignores_advertisement_older_than_status_response(
     assert runtime.state.last_contact_monotonic == 100.0
 
 
-def _m532_runtime(hass: HomeAssistant) -> AirbnkLockRuntime:
+def _m532_entry(**options) -> tuple[MockConfigEntry, BootstrapData]:
     profile = get_model_profile("M532")
     bootstrap = BootstrapData(
         lock_sn="M532LOCK00000001",
@@ -297,8 +297,13 @@ def _m532_runtime(hass: HomeAssistant) -> AirbnkLockRuntime:
             bootstrap=bootstrap,
             battery_profile=profile.default_battery_profile,
         ),
-        options=build_entry_options(name="Front Door", lock_model="M532"),
+        options=build_entry_options(name="Front Door", lock_model="M532", **options),
     )
+    return entry, bootstrap
+
+
+def _m532_runtime(hass: HomeAssistant) -> AirbnkLockRuntime:
+    entry, bootstrap = _m532_entry()
     return AirbnkLockRuntime(hass, entry, bootstrap)
 
 
@@ -450,6 +455,92 @@ async def test_three_cell_restart_sequence_from_issue_47(
     )
     assert runtime.state.lock_state == 0
     assert runtime.state.lock_events == 3215
+
+
+async def test_manual_lock_after_restart_timeout(hass: HomeAssistant) -> None:
+    """Issue #47: a stale restart must still allow a manual lock action."""
+
+    entry, _ = _m532_entry(reverse_commands=True, retry_count=0, expose_cover=True)
+    entry.add_to_hass(hass)
+    with (
+        # Older Core versions start the Bluetooth stack via bluetooth_adapters.
+        patch("homeassistant.components.bluetooth.async_setup", return_value=True),
+        patch("homeassistant.components.bluetooth.async_register_callback"),
+        patch("homeassistant.components.bluetooth.async_track_unavailable"),
+        patch(
+            "homeassistant.components.bluetooth.async_last_service_info",
+            return_value=None,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    runtime = entry.runtime_data
+    [entity_id] = hass.states.async_entity_ids("lock")
+    [cover_id] = hass.states.async_entity_ids("cover")
+    reply = parse_status_response(
+        build_status_payload(lock_events=262, voltage=8.95, raw_state_nibble=1)
+    )
+    with (
+        patch.object(runtime, "_current_connectable_ble_device"),
+        patch.object(
+            runtime._ble_client,
+            "async_send_operation",
+            return_value=SimpleNamespace(status=reply),
+        ) as send,
+    ):
+        for events, flags, voltage in (
+            (265, 0x52, 8.95),
+            (261, 0x62, 0.0),
+            (261, 0x62, 8.95),
+        ):
+            runtime._async_handle_bluetooth_event(
+                _m532_advert(lock_events=events, flags=flags, voltage=voltage), None
+            )
+        state = hass.states.get(entity_id)
+        assert state.state == "unknown"
+        assert state.attributes["advert_jam_unconfirmed"] is True
+        assert "state_is_stale" not in state.attributes
+
+        with patch("custom_components.airbnk_ble.device.time") as clock:
+            clock.monotonic.return_value = (
+                MONOTONIC_TIME() + runtime.unavailable_after + 1
+            )
+            runtime._async_handle_interval(None)
+        assert not runtime.state.available
+        assert not runtime.state.reachable
+        for control in (entity_id, cover_id):
+            state = hass.states.get(control)
+            assert state.state == "unknown"
+            assert state.attributes["advert_jam_unconfirmed"] is True
+            assert state.attributes["state_is_stale"] is True
+        send.assert_not_awaited()
+
+        # Losing the BLE path must not manufacture a position or clear the hold.
+        send.side_effect = BleakError("Connection failed")
+        with pytest.raises(HomeAssistantError, match="Connection failed"):
+            await hass.services.async_call(
+                "lock", "lock", {"entity_id": entity_id}, blocking=True
+            )
+        send.assert_awaited_once()
+        state = hass.states.get(entity_id)
+        assert state.state == "unknown"
+        assert state.attributes["advert_jam_unconfirmed"] is True
+        assert state.attributes["state_is_stale"] is True
+
+        send.reset_mock(side_effect=True)
+        await hass.services.async_call(
+            "lock", "lock", {"entity_id": entity_id}, blocking=True
+        )
+        send.assert_awaited_once()
+        assert send.call_args.kwargs["current_lock_events"] == 261
+        # The entry swaps commands, just as it did before the restart.
+        assert send.call_args.kwargs["operation"] == OPERATION_UNLOCK
+        state = hass.states.get(entity_id)
+        assert state.state == "locked"
+        assert hass.states.get(cover_id).state == "closed"
+        assert "advert_jam_unconfirmed" not in state.attributes
+        assert "state_is_stale" not in state.attributes
 
 
 async def test_placeholder_advert_keeps_confirmed_jam(hass: HomeAssistant) -> None:

@@ -205,6 +205,33 @@ The same options screen also includes:
 - `Add a Cover entity for Open/Close`: adds a `cover` entity for dashboards or automations that expect open/close controls. Cover `Open` uses the Unlock/Open command. Cover `Close` uses the Lock command, so `Enable Lock command` must also be on.
 - `Swap lock and unlock commands`: use this only if the lock physically moves in the wrong direction.
 
+### When the lock position is unknown after a restart
+
+Some locks report a possible jam while starting up. Until the bolt position
+is confirmed, Airbnk BLE shows **Unknown** with the lock attribute
+`advert_jam_unconfirmed: true`. If Bluetooth updates stop, the lock stays
+**Unknown** and gains `state_is_stale: true`. The optional cover control
+follows the same rule. The **Connectivity** sensor tracks reachability
+separately if enabled.
+
+If you can safely move the bolt and **Enable Lock command** is on, use
+**Lock** (`lock.lock`) to try to establish its position. This moves the
+lock normally. It requires a working Bluetooth connection. Check the bolt
+before relying on the result.
+
+For a dashboard recovery button, keep manual confirmation and show it for a
+jam or an unconfirmed restart. For example, in a template condition, replace
+`lock.front_door` with your entity ID:
+
+```jinja
+{{ is_state('lock.front_door', 'jammed')
+   or is_state_attr('lock.front_door', 'advert_jam_unconfirmed', true) }}
+```
+
+Avoid triggering a command automatically on **Unknown**, which can also
+occur before the first Bluetooth update. A restart does not cause Airbnk BLE
+to move the bolt automatically. Normal command retry settings still apply.
+
 ### When the displayed state flips back
 
 If the lock moves correctly and Home Assistant briefly shows the right state,

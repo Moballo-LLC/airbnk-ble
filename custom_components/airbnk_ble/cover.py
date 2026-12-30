@@ -13,7 +13,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .entity import AirbnkBaseEntity
+from .entity import AirbnkControlEntity
 
 
 async def async_setup_entry(
@@ -28,7 +28,7 @@ async def async_setup_entry(
         async_add_entities([AirbnkBleCover(runtime)])
 
 
-class AirbnkBleCover(AirbnkBaseEntity, CoverEntity):
+class AirbnkBleCover(AirbnkControlEntity, CoverEntity):
     """Cover-style entity for users who prefer open/close lock controls."""
 
     _attr_name = "Cover"
@@ -38,16 +38,6 @@ class AirbnkBleCover(AirbnkBaseEntity, CoverEntity):
     def __init__(self, runtime) -> None:
         super().__init__(runtime)
         self._attr_unique_id = f"{runtime.lock_sn}_cover"
-
-    @property
-    def available(self) -> bool:
-        """Return true when the lock has been seen recently enough."""
-
-        return (
-            self._runtime.state.lock_state is not None
-            or (not self._runtime.has_advertisement)
-            or self._runtime.state.available
-        )
 
     @property
     def supported_features(self) -> CoverEntityFeature:
@@ -87,15 +77,6 @@ class AirbnkBleCover(AirbnkBaseEntity, CoverEntity):
         if self._runtime.is_locked is False:
             return 100
         return None
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        """Return capability hints for the optional cover entity."""
-
-        return {
-            "remote_lock_supported": self._runtime.supports_remote_lock,
-            "remote_unlock_supported": self._runtime.supports_remote_unlock,
-        }
 
     async def async_open_cover(self, **kwargs: Any) -> None:
         """Open/unlock the Airbnk device."""
