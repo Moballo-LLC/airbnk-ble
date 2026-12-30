@@ -460,9 +460,11 @@ async def test_three_cell_restart_sequence_from_issue_47(
 async def test_manual_lock_after_restart_timeout(hass: HomeAssistant) -> None:
     """Issue #47: a stale restart must still allow a manual lock action."""
 
-    entry, _ = _m532_entry(reverse_commands=True, retry_count=0)
+    entry, _ = _m532_entry(reverse_commands=True, retry_count=0, expose_cover=True)
     entry.add_to_hass(hass)
     with (
+        # Older Core versions start the Bluetooth stack via bluetooth_adapters.
+        patch("homeassistant.components.bluetooth.async_setup", return_value=True),
         patch("homeassistant.components.bluetooth.async_register_callback"),
         patch("homeassistant.components.bluetooth.async_track_unavailable"),
         patch(
@@ -475,6 +477,7 @@ async def test_manual_lock_after_restart_timeout(hass: HomeAssistant) -> None:
 
     runtime = entry.runtime_data
     [entity_id] = hass.states.async_entity_ids("lock")
+    [cover_id] = hass.states.async_entity_ids("cover")
     reply = parse_status_response(
         build_status_payload(lock_events=262, voltage=8.95, raw_state_nibble=1)
     )
@@ -506,10 +509,11 @@ async def test_manual_lock_after_restart_timeout(hass: HomeAssistant) -> None:
             runtime._async_handle_interval(None)
         assert not runtime.state.available
         assert not runtime.state.reachable
-        state = hass.states.get(entity_id)
-        assert state.state == "unknown"
-        assert state.attributes["advert_jam_unconfirmed"] is True
-        assert state.attributes["state_is_stale"] is True
+        for control in (entity_id, cover_id):
+            state = hass.states.get(control)
+            assert state.state == "unknown"
+            assert state.attributes["advert_jam_unconfirmed"] is True
+            assert state.attributes["state_is_stale"] is True
         send.assert_not_awaited()
 
         # Losing the BLE path must not manufacture a position or clear the hold.
@@ -534,6 +538,7 @@ async def test_manual_lock_after_restart_timeout(hass: HomeAssistant) -> None:
         assert send.call_args.kwargs["operation"] == OPERATION_UNLOCK
         state = hass.states.get(entity_id)
         assert state.state == "locked"
+        assert hass.states.get(cover_id).state == "closed"
         assert "advert_jam_unconfirmed" not in state.attributes
         assert "state_is_stale" not in state.attributes
 

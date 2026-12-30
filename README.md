@@ -210,8 +210,9 @@ The same options screen also includes:
 Some locks report a possible jam while starting up. Until the bolt position
 is confirmed, Airbnk BLE shows **Unknown** with the lock attribute
 `advert_jam_unconfirmed: true`. If Bluetooth updates stop, the lock stays
-**Unknown** and gains `state_is_stale: true`. The optional **Connectivity**
-sensor tracks reachability separately.
+**Unknown** and gains `state_is_stale: true`. The optional cover control
+follows the same rule. The **Connectivity** sensor tracks reachability
+separately if enabled.
 
 If you can safely move the bolt and **Enable Lock command** is on, use
 **Lock** (`lock.lock`) to try to establish its position. This moves the

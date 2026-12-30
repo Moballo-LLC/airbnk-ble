@@ -21,7 +21,7 @@ from .const import (
     OPERATION_LOCK,
     OPERATION_UNLOCK,
 )
-from .entity import AirbnkBaseEntity
+from .entity import AirbnkControlEntity
 
 # Extra restore data key for the counter of an unresolved restart hold.
 _RESTART_HOLD_KEY = "restart_hold_lock_events"
@@ -58,7 +58,7 @@ async def async_setup_entry(
     async_add_entities([AirbnkBleLock(entry.runtime_data)])
 
 
-class AirbnkBleLock(AirbnkBaseEntity, LockEntity, RestoreEntity):
+class AirbnkBleLock(AirbnkControlEntity, LockEntity, RestoreEntity):
     """Native lock entity for an Airbnk device."""
 
     _attr_name = "Lock"
@@ -106,26 +106,6 @@ class AirbnkBleLock(AirbnkBaseEntity, LockEntity, RestoreEntity):
         return RestoredExtraData({_RESTART_HOLD_KEY: held_events})
 
     @property
-    def _has_retained_state(self) -> bool:
-        """A restart leaves a command counter even when the position is unknown."""
-
-        return (
-            self._runtime.state.lock_state is not None
-            or self._runtime.state.held_advert_jammed
-        )
-
-    @property
-    def available(self) -> bool:
-        """Keep manual commands available while the last state is stale."""
-
-        # Home Assistant skips unavailable entities when dispatching lock.lock.
-        return (
-            self._has_retained_state
-            or (not self._runtime.has_advertisement)
-            or self._runtime.state.available
-        )
-
-    @property
     def is_locked(self) -> bool | None:
         """Return whether the lock is locked."""
 
@@ -161,11 +141,9 @@ class AirbnkBleLock(AirbnkBaseEntity, LockEntity, RestoreEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return extra AirBnk diagnostics on the primary lock entity."""
 
-        attrs: dict[str, Any] = {}
+        attrs = super().extra_state_attributes
         if self._runtime.state.last_source:
             attrs["state_source"] = self._runtime.state.last_source
-        attrs["remote_lock_supported"] = self._runtime.supports_remote_lock
-        attrs["remote_unlock_supported"] = self._runtime.supports_remote_unlock
         if self._runtime.state.firmware_version:
             attrs["firmware_version"] = self._runtime.state.firmware_version
         if self._runtime.state.board_model is not None:
@@ -181,13 +159,10 @@ class AirbnkBleLock(AirbnkBaseEntity, LockEntity, RestoreEntity):
             )
         if self._runtime.state.advert_state_label is not None:
             attrs["advert_state_meaning"] = self._runtime.state.advert_state_label
-        if self._runtime.state.held_advert_jammed:
-            # The advert says jammed, but the lock looks like it is restarting.
-            attrs["advert_jam_unconfirmed"] = True
-            if self._runtime.state.held_jam_lock_events is not None:
-                attrs["advert_jam_held_lock_events"] = (
-                    self._runtime.state.held_jam_lock_events
-                )
+        if self._runtime.state.held_jam_lock_events is not None:
+            attrs["advert_jam_held_lock_events"] = (
+                self._runtime.state.held_jam_lock_events
+            )
         if self._runtime.state.advert_battery_flags is not None:
             attrs["advert_battery_flags_hex"] = (
                 f"0x{self._runtime.state.advert_battery_flags:02X}"
@@ -226,8 +201,6 @@ class AirbnkBleLock(AirbnkBaseEntity, LockEntity, RestoreEntity):
             )
         if self._runtime.state.restored:
             attrs["restored_until_first_advert"] = True
-        if self._has_retained_state and not self._runtime.state.available:
-            attrs["state_is_stale"] = True
         return attrs
 
     async def async_lock(self, **kwargs: Any) -> None:
